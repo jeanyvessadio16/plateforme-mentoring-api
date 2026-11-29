@@ -159,4 +159,20 @@ export class SessionsController {
   ) {
     return this.sessionsService.submitFeedback(userId, userRole, sessionId, dto);
   }
+
+  @Post(':id/sync-calendar')
+  @ApiOperation({
+    summary: 'F09 - Synchroniser une session vers Google Agenda et générer un lien Google Meet',
+  })
+  async syncSessionCalendar(
+    @CurrentUser('id') userId: string,
+    @CurrentUser('role') userRole: UserRole,
+    @Param('id') sessionId: string,
+  ) {
+    return this.sessionsService.syncSessionToCalendar(
+      userId,
+      userRole,
+      sessionId,
+    );
+  }
 }

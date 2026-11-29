@@ -5,9 +5,11 @@ import {
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service.js';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import { GoogleCalendarService } from '../google-calendar/google-calendar.service.js';
 import { UpdateUserProfileDto } from './dto/update-user-profile.dto.js';
 
 const PROFILE_AVATAR_BUCKET = 'plateforme-images';
@@ -21,6 +23,7 @@ export class UsersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly supabaseService: SupabaseService,
+    @Optional() private readonly googleCalendarService?: GoogleCalendarService,
   ) {}
 
   /**
@@ -411,6 +414,9 @@ export class UsersService {
         programsAsMentee: {
           select: { resources: { select: { url: true } } },
         },
+        googleCalendarAccount: {
+          select: { id: true },
+        },
       },
     });
 
@@ -462,7 +468,11 @@ export class UsersService {
       }
     }
 
-    // 2. Supprimer l'identité dans Supabase Auth
+    // 2. Révoquer la connexion Google Agenda le cas échéant puis supprimer l'identité dans Supabase Auth
+    if (user.googleCalendarAccount && this.googleCalendarService) {
+      await this.googleCalendarService.disconnect(userId).catch(() => null);
+    }
+
     if (user.supabaseUid) {
       const adminClient = this.supabaseService.getAdminClient();
       const { error } = await adminClient.auth.admin.deleteUser(user.supabaseUid);
@@ -549,6 +559,15 @@ export class UsersService {
         },
         favoriteOpportunities: {
           include: { opportunity: true },
+        },
+        googleCalendarAccount: {
+          select: {
+            googleEmail: true,
+            calendarId: true,
+            isSyncActive: true,
+            createdAt: true,
+            updatedAt: true,
+          },
         },
         notifications: true,
       },

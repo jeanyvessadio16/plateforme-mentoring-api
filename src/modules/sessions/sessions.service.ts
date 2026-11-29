@@ -5,10 +5,12 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../../core/database/prisma.service.js';
+import { GoogleCalendarService } from '../google-calendar/google-calendar.service.js';
 import {
   AccountStatus,
   NotificationType,
@@ -37,6 +39,7 @@ export class SessionsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly eventEmitter: EventEmitter2,
+    @Optional() private readonly googleCalendarService?: GoogleCalendarService,
   ) {}
 
   private emitNotification(payload: CreateNotificationEvent): void {
@@ -367,8 +370,8 @@ export class SessionsService {
           status: SessionStatus.SCHEDULED,
         },
         include: {
-          mentor: { select: { id: true, nom: true, prenom: true } },
-          mentee: { select: { id: true, nom: true, prenom: true } },
+          mentor: { select: { id: true, nom: true, prenom: true, email: true } },
+          mentee: { select: { id: true, nom: true, prenom: true, email: true } },
         },
       });
 
@@ -382,23 +385,59 @@ export class SessionsService {
       return created;
     });
 
+    let finalSession: typeof session & {
+      googleEventId?: string | null;
+      googleEventHtmlLink?: string | null;
+      googleCalendarOwnerId?: string | null;
+    } = session;
+
+    if (this.googleCalendarService) {
+      const calendarSync = await this.googleCalendarService.syncSessionCreation({
+        sessionId: session.id,
+        mentorId,
+        menteeId,
+        titre: dto.titre,
+        notes: dto.notes ?? null,
+        dateDebut,
+        dateFin,
+        existingMeetingUrl: session.meetingUrl,
+        mentorEmail: session.mentor.email,
+        mentorName: `${session.mentor.prenom} ${session.mentor.nom}`.trim(),
+        menteeEmail: session.mentee.email,
+        menteeName: `${session.mentee.prenom} ${session.mentee.nom}`.trim(),
+      });
+
+      if (calendarSync.synced) {
+        finalSession = {
+          ...session,
+          meetingUrl: calendarSync.meetingUrl ?? session.meetingUrl,
+          googleEventId: calendarSync.googleEventId ?? null,
+          googleEventHtmlLink: calendarSync.googleEventHtmlLink ?? null,
+          googleCalendarOwnerId: calendarSync.googleCalendarOwnerId ?? null,
+        };
+      }
+    }
+
     const formattedDate = dateDebut.toISOString();
+    const meetSuffix = finalSession.meetingUrl
+      ? ` · Visio : ${finalSession.meetingUrl}`
+      : '';
     this.emitNotification({
       userId: mentorId,
       type: NotificationType.RENDEZ_VOUS,
       titre: 'Nouvelle session planifiée',
-      message: `Session "${dto.titre}" confirmée avec ${session.mentee.prenom} ${session.mentee.nom} (${formattedDate}).`,
+      message: `Session "${dto.titre}" confirmée avec ${session.mentee.prenom} ${session.mentee.nom} (${formattedDate})${meetSuffix}.`,
       data: { sessionId: session.id },
     });
     this.emitNotification({
       userId: menteeId,
       type: NotificationType.RENDEZ_VOUS,
       titre: 'Session confirmée',
-      message: `Votre session "${dto.titre}" avec ${session.mentor.prenom} ${session.mentor.nom} est confirmée (${formattedDate}).`,
+      message: `Votre session "${dto.titre}" avec ${session.mentor.prenom} ${session.mentor.nom} est confirmée (${formattedDate})${meetSuffix}.`,
       data: { sessionId: session.id },
     });
 
-    return session;
+    return finalSession;
   }
 
   async listSessions(userId: string, query: ListSessionsDto) {
@@ -452,8 +491,8 @@ export class SessionsService {
     const session = await this.prisma.mentorshipSession.findUnique({
       where: { id: sessionId },
       include: {
-        mentor: { select: { id: true, nom: true, prenom: true } },
-        mentee: { select: { id: true, nom: true, prenom: true } },
+        mentor: { select: { id: true, nom: true, prenom: true, email: true } },
+        mentee: { select: { id: true, nom: true, prenom: true, email: true } },
         program: { select: { id: true, titre: true } },
         slot: true,
       },
@@ -511,6 +550,22 @@ export class SessionsService {
       },
     });
 
+    if (
+      this.googleCalendarService &&
+      session.googleEventId &&
+      session.googleCalendarOwnerId
+    ) {
+      await this.googleCalendarService.syncSessionReschedule({
+        googleCalendarOwnerId: session.googleCalendarOwnerId,
+        googleEventId: session.googleEventId,
+        titre: updated.titre,
+        notes: updated.notes,
+        dateDebut,
+        dateFin,
+        meetingUrl: updated.meetingUrl,
+      });
+    }
+
     const otherParticipant =
       userId === session.mentorId ? session.menteeId : session.mentorId;
     this.emitNotification({
@@ -546,6 +601,17 @@ export class SessionsService {
 
       return cancelled;
     });
+
+    if (
+      this.googleCalendarService &&
+      session.googleEventId &&
+      session.googleCalendarOwnerId
+    ) {
+      await this.googleCalendarService.syncSessionCancellation({
+        googleCalendarOwnerId: session.googleCalendarOwnerId,
+        googleEventId: session.googleEventId,
+      });
+    }
 
     const otherParticipant =
       userId === session.mentorId ? session.menteeId : session.mentorId;
@@ -587,6 +653,72 @@ export class SessionsService {
         ...(dto.notes !== undefined ? { notes: dto.notes } : {}),
       },
     });
+  }
+
+  async syncSessionToCalendar(
+    userId: string,
+    userRole: UserRole,
+    sessionId: string,
+  ) {
+    const session = await this.getAuthorizedSession(userId, userRole, sessionId);
+    if (
+      session.status === SessionStatus.CANCELLED ||
+      session.status === SessionStatus.COMPLETED
+    ) {
+      throw new BadRequestException(
+        'Seules les sessions à venir (planifiées ou reprogrammées) peuvent être synchronisées vers Google Agenda.',
+      );
+    }
+
+    if (!this.googleCalendarService) {
+      throw new BadRequestException(
+        'Le service Google Agenda n’est pas activé.',
+      );
+    }
+
+    if (session.googleEventId && session.googleCalendarOwnerId) {
+      const updatedOk = await this.googleCalendarService.syncSessionReschedule({
+        googleCalendarOwnerId: session.googleCalendarOwnerId,
+        googleEventId: session.googleEventId,
+        titre: session.titre,
+        notes: session.notes,
+        dateDebut: session.dateDebut,
+        dateFin: session.dateFin,
+        meetingUrl: session.meetingUrl,
+      });
+
+      if (!updatedOk) {
+        throw new BadRequestException(
+          'Impossible de mettre à jour cet événement sur Google Agenda. Vérifiez votre connexion Google.',
+        );
+      }
+
+      return this.getAuthorizedSession(userId, userRole, sessionId);
+    }
+
+    const syncRes = await this.googleCalendarService.syncSessionCreation({
+      sessionId: session.id,
+      mentorId: session.mentorId,
+      menteeId: session.menteeId,
+      titre: session.titre,
+      notes: session.notes,
+      dateDebut: session.dateDebut,
+      dateFin: session.dateFin,
+      existingMeetingUrl: session.meetingUrl,
+      mentorEmail: session.mentor.email,
+      mentorName: `${session.mentor.prenom} ${session.mentor.nom}`.trim(),
+      menteeEmail: session.mentee.email,
+      menteeName: `${session.mentee.prenom} ${session.mentee.nom}`.trim(),
+      preferredOwnerUserId: userId,
+    });
+
+    if (!syncRes.synced) {
+      throw new BadRequestException(
+        'Veuillez d’abord connecter votre compte Google Agenda pour synchroniser cette session.',
+      );
+    }
+
+    return this.getAuthorizedSession(userId, userRole, sessionId);
   }
 
   async submitFeedback(

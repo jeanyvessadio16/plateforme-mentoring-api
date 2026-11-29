@@ -155,6 +155,7 @@ model User {
   programsAsMentee           MentorshipProgram[]       @relation("MenteePrograms")
   programsAsMentor           MentorshipProgram[]       @relation("MentorPrograms")
   availabilitySlots          AvailabilitySlot[]
+  googleCalendarAccount      GoogleCalendarAccount?
   sessionsAsMentee           MentorshipSession[]       @relation("MenteeSessions")
   sessionsAsMentor           MentorshipSession[]       @relation("MentorSessions")
   conversations1             Conversation[]            @relation("Conversations1")
@@ -404,21 +405,40 @@ model AvailabilitySlot {
   @@index([mentorId, isActive])
 }
 
+model GoogleCalendarAccount {
+  id           String    @id @default(uuid())
+  userId       String    @unique
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  googleEmail  String?
+  accessToken  String
+  refreshToken String?
+  scope        String?
+  tokenType    String?
+  expiryDate   DateTime?
+  calendarId   String    @default("primary")
+  isSyncActive Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+}
+
 model MentorshipSession {
-  id             String             @id @default(uuid())
-  programId      String?
-  program        MentorshipProgram? @relation(fields: [programId], references: [id], onDelete: SetNull)
-  slotId         String?
-  slot           AvailabilitySlot?  @relation(fields: [slotId], references: [id], onDelete: SetNull)
-  mentorId       String
-  mentor         User               @relation("MentorSessions", fields: [mentorId], references: [id], onDelete: Cascade)
-  menteeId       String
-  mentee         User               @relation("MenteeSessions", fields: [menteeId], references: [id], onDelete: Cascade)
-  titre          String
-  dateDebut      DateTime
-  dateFin        DateTime
-  meetingUrl     String?
-  status         SessionStatus      @default(SCHEDULED)
+  id                    String             @id @default(uuid())
+  programId             String?
+  program               MentorshipProgram? @relation(fields: [programId], references: [id], onDelete: SetNull)
+  slotId                String?
+  slot                  AvailabilitySlot?  @relation(fields: [slotId], references: [id], onDelete: SetNull)
+  mentorId              String
+  mentor                User               @relation("MentorSessions", fields: [mentorId], references: [id], onDelete: Cascade)
+  menteeId              String
+  mentee                User               @relation("MenteeSessions", fields: [menteeId], references: [id], onDelete: Cascade)
+  titre                 String
+  dateDebut             DateTime
+  dateFin               DateTime
+  meetingUrl            String?
+  googleEventId         String?
+  googleEventHtmlLink   String?
+  googleCalendarOwnerId String?
+  status                SessionStatus      @default(SCHEDULED)
   notes          String?
   feedbackMentor String?
   feedbackMentee String?

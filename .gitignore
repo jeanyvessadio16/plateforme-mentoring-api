@@ -38,12 +38,13 @@ lerna-debug.log*
 !.vscode/launch.json
 !.vscode/extensions.json
 
-# dotenv environment variable files
+# dotenv environment variable files & local secrets
 .env
 .env.development.local
 .env.test.local
 .env.production.local
 .env.local
+credentials.json
 
 # temp directory
 .temp

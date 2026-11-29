@@ -4,9 +4,11 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PrismaService } from '../../core/database/prisma.service.js';
+import { GoogleCalendarService } from '../google-calendar/google-calendar.service.js';
 import {
   AccountStatus,
   MasterclassStatus,
@@ -45,6 +47,7 @@ export class MasterclassesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly eventEmitter: EventEmitter2,
+    @Optional() private readonly googleCalendarService?: GoogleCalendarService,
   ) {}
 
   private emitNotification(payload: CreateNotificationEvent): void {
@@ -263,7 +266,7 @@ export class MasterclassesService {
   }
 
   async create(dto: CreateMasterclassDto, createdById?: string) {
-    return this.prisma.masterclass.create({
+    const created = await this.prisma.masterclass.create({
       data: {
         createdById: createdById ?? null,
         titre: dto.titre,
@@ -278,6 +281,28 @@ export class MasterclassesService {
         maxParticipants: dto.maxParticipants ?? null,
       },
     });
+
+    if (this.googleCalendarService && createdById) {
+      const calRes = await this.googleCalendarService.createMasterclassCalendarEvent({
+        creatorUserId: createdById,
+        masterclassId: created.id,
+        titre: created.titre,
+        intervenant: created.intervenant,
+        description: created.description,
+        dateSession: created.dateSession,
+        dureeMinutes: created.duree,
+        existingLienLive: created.lienLive,
+      });
+
+      if (!created.lienLive && calRes.lienLive) {
+        return this.prisma.masterclass.update({
+          where: { id: created.id },
+          data: { lienLive: calRes.lienLive },
+        });
+      }
+    }
+
+    return created;
   }
 
   async update(

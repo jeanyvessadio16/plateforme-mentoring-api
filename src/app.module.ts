@@ -24,6 +24,7 @@ import { MatchingModule } from './modules/matching/matching.module.js';
 import { NotificationsModule } from './modules/notifications/notifications.module.js';
 import { MentoringModule } from './modules/mentoring/mentoring.module.js';
 import { SessionsModule } from './modules/sessions/sessions.module.js';
+import { GoogleCalendarModule } from './modules/google-calendar/google-calendar.module.js';
 import { MessagingModule } from './modules/messaging/messaging.module.js';
 import { MasterclassesModule } from './modules/masterclasses/masterclasses.module.js';
 import { OpportunitiesModule } from './modules/opportunities/opportunities.module.js';
@@ -65,6 +66,7 @@ import { AdminModule } from './modules/admin/admin.module.js';
     MatchingModule,
     NotificationsModule,
     MentoringModule,
+    GoogleCalendarModule,
     SessionsModule,
     MessagingModule,
     MasterclassesModule,
