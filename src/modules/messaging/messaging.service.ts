@@ -408,8 +408,41 @@ export class MessagingService {
     };
   }
 
+  private assertValidConversationAttachmentUrl(
+    conversationId: string,
+    fileUrl: string,
+  ): void {
+    const trimmed = fileUrl.trim();
+    const expectedMarker = `/storage/v1/object/sign/${ATTACHMENT_BUCKET}/messages/${conversationId}/`;
+    const decodedUrl = (() => {
+      try {
+        return decodeURIComponent(trimmed);
+      } catch {
+        return trimmed;
+      }
+    })();
+
+    if (!decodedUrl.includes(expectedMarker)) {
+      throw new BadRequestException(
+        'L’URL de la pièce jointe ne correspond pas au dossier sécurisé de cette conversation.',
+      );
+    }
+
+    const supabaseUrl = this.supabaseService?.getSupabaseUrl()?.replace(/\/+$/, '');
+    if (supabaseUrl && !trimmed.startsWith(`${supabaseUrl}/storage/v1/object/`)) {
+      throw new BadRequestException(
+        'Domaine de stockage de pièce jointe non autorisé.',
+      );
+    }
+  }
+
   async sendMessage(userId: string, conversationId: string, dto: SendMessageDto) {
     const conversation = await this.getParticipantConversation(userId, conversationId);
+    if (dto.attachments && dto.attachments.length > 0) {
+      for (const att of dto.attachments) {
+        this.assertValidConversationAttachmentUrl(conversationId, att.fileUrl);
+      }
+    }
     const recipient =
       conversation.participant1Id === userId
         ? conversation.participant2

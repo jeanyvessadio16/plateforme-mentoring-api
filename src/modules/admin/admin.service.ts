@@ -422,6 +422,11 @@ export class AdminService {
     }
 
     const isActive = dto.status === AccountStatus.ACTIVE;
+    if (adminId === userId && !isActive) {
+      throw new BadRequestException(
+        'Vous ne pouvez pas suspendre ou désactiver votre propre compte administrateur.',
+      );
+    }
 
     const updated = await this.prisma.user.update({
       where: { id: userId },
@@ -473,18 +478,39 @@ export class AdminService {
     return updated;
   }
 
-  async updateUserRole(userId: string, role: UserRole) {
+  async updateUserRole(adminId: string, userId: string, role: UserRole) {
+    if (adminId === userId && role !== UserRole.ADMIN) {
+      throw new BadRequestException(
+        'Vous ne pouvez pas retirer les droits administrateur de votre propre compte.',
+      );
+    }
+
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
+      include: { mentorProfile: { select: { id: true } } },
     });
 
     if (!user) {
       throw new NotFoundException('Utilisateur introuvable.');
     }
 
+    const keepsMentorCapability =
+      role === UserRole.MENTOR || role === UserRole.EXPERT;
+
     const updated = await this.prisma.user.update({
       where: { id: userId },
-      data: { role },
+      data: {
+        role,
+        ...(!keepsMentorCapability && user.mentorProfile
+          ? {
+              mentorProfile: {
+                update: {
+                  isAvailable: false,
+                },
+              },
+            }
+          : {}),
+      },
     });
 
     if (user.supabaseUid) {

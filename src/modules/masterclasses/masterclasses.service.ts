@@ -48,7 +48,7 @@ export class MasterclassesService {
     private readonly prisma: PrismaService,
     private readonly eventEmitter: EventEmitter2,
     @Optional() private readonly googleCalendarService?: GoogleCalendarService,
-  ) {}
+  ) { }
 
   private emitNotification(payload: CreateNotificationEvent): void {
     this.eventEmitter.emit(NOTIFICATION_CREATE_EVENT, payload);
@@ -294,10 +294,21 @@ export class MasterclassesService {
         existingLienLive: created.lienLive,
       });
 
-      if (!created.lienLive && calRes.lienLive) {
+      if (calRes.eventId || (!created.lienLive && calRes.lienLive)) {
         return this.prisma.masterclass.update({
           where: { id: created.id },
-          data: { lienLive: calRes.lienLive },
+          data: {
+            ...(calRes.eventId
+              ? {
+                googleEventId: calRes.eventId,
+                googleEventHtmlLink: calRes.htmlLink,
+                googleCalendarOwnerId: calRes.ownerUserId,
+              }
+              : {}),
+            ...(!created.lienLive && calRes.lienLive
+              ? { lienLive: calRes.lienLive }
+              : {}),
+          },
         });
       }
     }
@@ -316,7 +327,7 @@ export class MasterclassesService {
     }
     this.assertCanManageMasterclass(existing, actor);
 
-    return this.prisma.masterclass.update({
+    const updated = await this.prisma.masterclass.update({
       where: { id },
       data: {
         ...(dto.titre !== undefined ? { titre: dto.titre } : {}),
@@ -335,6 +346,32 @@ export class MasterclassesService {
           : {}),
       },
     });
+
+    if (
+      this.googleCalendarService &&
+      existing.googleEventId &&
+      existing.googleCalendarOwnerId
+    ) {
+      if (updated.statut === MasterclassStatus.CANCELLED) {
+        await this.googleCalendarService.deleteMasterclassCalendarEvent({
+          googleCalendarOwnerId: existing.googleCalendarOwnerId,
+          googleEventId: existing.googleEventId,
+        });
+      } else {
+        await this.googleCalendarService.updateMasterclassCalendarEvent({
+          googleCalendarOwnerId: existing.googleCalendarOwnerId,
+          googleEventId: existing.googleEventId,
+          titre: updated.titre,
+          intervenant: updated.intervenant,
+          description: updated.description,
+          dateSession: updated.dateSession,
+          dureeMinutes: updated.duree,
+          lienLive: updated.lienLive,
+        });
+      }
+    }
+
+    return updated;
   }
 
   async remove(id: string, actor?: { id: string; role: UserRole }) {
@@ -343,6 +380,17 @@ export class MasterclassesService {
       throw new NotFoundException('Masterclass introuvable.');
     }
     this.assertCanManageMasterclass(existing, actor);
+
+    if (
+      this.googleCalendarService &&
+      existing.googleEventId &&
+      existing.googleCalendarOwnerId
+    ) {
+      await this.googleCalendarService.deleteMasterclassCalendarEvent({
+        googleCalendarOwnerId: existing.googleCalendarOwnerId,
+        googleEventId: existing.googleEventId,
+      });
+    }
 
     await this.prisma.masterclass.delete({ where: { id } });
     return { message: 'Masterclass supprimée.' };

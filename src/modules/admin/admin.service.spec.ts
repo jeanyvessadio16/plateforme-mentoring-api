@@ -216,4 +216,23 @@ describe('AdminService', () => {
     expect(mockUsersService.deleteAccount).toHaveBeenCalledWith('user-42');
     expect(res.message).toContain('supprimés');
   });
+
+  it('prevents admin from suspending or demoting their own account', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue({
+      id: 'admin-1',
+      role: UserRole.ADMIN,
+      statutCompte: AccountStatus.ACTIVE,
+      mentorProfile: null,
+    });
+
+    await expect(
+      service.updateUserStatus('admin-1', 'admin-1', {
+        status: AccountStatus.SUSPENDED,
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.updateUserRole('admin-1', 'admin-1', UserRole.BENEFICIAIRE),
+    ).rejects.toThrow(BadRequestException);
+  });
 });

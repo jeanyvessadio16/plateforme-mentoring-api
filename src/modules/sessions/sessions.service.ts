@@ -338,18 +338,53 @@ export class SessionsService {
       throw new BadRequestException('Ce mentor n’est pas validé pour des sessions.');
     }
 
-    let slot: { id: string; mentorId: string; isActive: boolean; isRecurring: boolean } | null =
-      null;
+    let slot: {
+      id: string;
+      mentorId: string;
+      isActive: boolean;
+      isRecurring: boolean;
+      dayOfWeek: number | null;
+      specificDate: Date | null;
+    } | null = null;
     if (dto.slotId) {
       slot = await this.prisma.availabilitySlot.findUnique({
         where: { id: dto.slotId },
-        select: { id: true, mentorId: true, isActive: true, isRecurring: true },
+        select: {
+          id: true,
+          mentorId: true,
+          isActive: true,
+          isRecurring: true,
+          dayOfWeek: true,
+          specificDate: true,
+        },
       });
       if (!slot || slot.mentorId !== mentorId) {
         throw new NotFoundException('Créneau introuvable pour ce mentor.');
       }
       if (!slot.isActive) {
         throw new ConflictException('Ce créneau est déjà réservé ou inactif.');
+      }
+      if (
+        slot.isRecurring &&
+        slot.dayOfWeek !== null &&
+        dateDebut.getUTCDay() !== slot.dayOfWeek &&
+        dateDebut.getDay() !== slot.dayOfWeek
+      ) {
+        throw new BadRequestException(
+          'La date sélectionnée ne correspond pas au jour de la semaine du créneau récurrent choisi.',
+        );
+      }
+      if (!slot.isRecurring && slot.specificDate) {
+        const expectedDate = slot.specificDate.toISOString().slice(0, 10);
+        const chosenUtcDate = dateDebut.toISOString().slice(0, 10);
+        const chosenLocalDate = `${dateDebut.getFullYear()}-${String(
+          dateDebut.getMonth() + 1,
+        ).padStart(2, '0')}-${String(dateDebut.getDate()).padStart(2, '0')}`;
+        if (chosenUtcDate !== expectedDate && chosenLocalDate !== expectedDate) {
+          throw new BadRequestException(
+            `Ce créneau ponctuel est uniquement réservable à la date du ${expectedDate}.`,
+          );
+        }
       }
     }
 

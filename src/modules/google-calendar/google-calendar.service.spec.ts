@@ -100,4 +100,20 @@ describe('GoogleCalendarService', () => {
 
     expect(res).toEqual({ synced: false });
   });
+
+  it('marks account as scopeMissing and disconnected when calendar.events permission was not checked', async () => {
+    mockPrisma.googleCalendarAccount.findUnique.mockResolvedValue({
+      googleEmail: 'incomplete@gmail.com',
+      scope: 'https://www.googleapis.com/auth/userinfo.email openid',
+      calendarId: 'primary',
+      isSyncActive: true,
+      createdAt: new Date('2026-11-29T07:45:00.000Z'),
+      updatedAt: new Date('2026-11-29T07:45:00.000Z'),
+    });
+
+    const status = await service.getConnectionStatus('user-incomplete');
+    expect(status.connected).toBe(false);
+    expect(status.scopeMissing).toBe(true);
+    expect(status.googleEmail).toBe('incomplete@gmail.com');
+  });
 });

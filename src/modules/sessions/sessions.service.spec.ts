@@ -1,6 +1,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Test, TestingModule } from '@nestjs/testing';
-import { ConflictException, ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { SessionsService } from './sessions.service.js';
 import { PrismaService } from '../../core/database/prisma.service.js';
@@ -261,5 +265,26 @@ describe('SessionsService', () => {
         }),
       }),
     );
+
+    // Refuse un créneau récurrent si la date choisie ne tombe pas le bon jour de la semaine
+    mockPrisma.availabilitySlot.findUnique.mockResolvedValue({
+      id: 'slot-monday',
+      mentorId: 'mentor-1',
+      isActive: true,
+      isRecurring: true,
+      dayOfWeek: 1, // Lundi
+      specificDate: null,
+    });
+
+    // 2026-12-09 est un Mercredi (dayOfWeek = 3)
+    await expect(
+      service.bookSession('mentee-1', UserRole.BENEFICIAIRE, {
+        mentorId: 'mentor-1',
+        slotId: 'slot-monday',
+        titre: 'Séance mauvais jour',
+        dateDebut: '2026-12-09T10:00:00.000Z',
+        dateFin: '2026-12-09T11:00:00.000Z',
+      }),
+    ).rejects.toThrow(BadRequestException);
   });
 });

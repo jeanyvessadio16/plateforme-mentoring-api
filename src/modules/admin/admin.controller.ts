@@ -29,7 +29,7 @@ import { ExportQueryDto } from './dto/export-query.dto.js';
 @Roles(UserRole.ADMIN)
 @Controller('admin')
 export class AdminController {
-  constructor(private readonly adminService: AdminService) {}
+  constructor(private readonly adminService: AdminService) { }
 
   @Get('stats')
   @ApiOperation({ summary: 'F16 & F17 - Statistiques complètes et KPIs d’impact' })
@@ -68,10 +68,11 @@ export class AdminController {
   @Patch('users/:id/role')
   @ApiOperation({ summary: 'F16 - Modifier le rôle d’un utilisateur' })
   async updateUserRole(
+    @CurrentUser('id') adminId: string,
     @Param('id') userId: string,
     @Body() dto: UpdateUserRoleDto,
   ) {
-    return this.adminService.updateUserRole(userId, dto.role);
+    return this.adminService.updateUserRole(adminId, userId, dto.role);
   }
 
   @Delete('users/:id')

@@ -1,5 +1,11 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEmail, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import {
+  IsEmail,
+  IsNotEmpty,
+  IsOptional,
+  IsUrl,
+  ValidateIf,
+} from 'class-validator';
 
 export class ForgotPasswordDto {
   @ApiProperty({
@@ -12,9 +18,13 @@ export class ForgotPasswordDto {
 
   @ApiPropertyOptional({
     description: 'URL de redirection vers l’application front-end pour réinitialiser le mot de passe',
-    example: 'https://monapp.com/reset-password',
+    example: 'https://acceent-mentoring.vercel.app/reset-password',
   })
-  @IsString()
+  @ValidateIf((_, v) => typeof v === 'string' && v.trim().length > 0)
+  @IsUrl(
+    { protocols: ['http', 'https'], require_protocol: true, require_tld: false },
+    { message: 'URL de redirection invalide.' },
+  )
   @IsOptional()
   redirectTo?: string;
 }

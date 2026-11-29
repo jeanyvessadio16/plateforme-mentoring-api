@@ -41,11 +41,13 @@ export class MentorsService {
         nom: true,
         prenom: true,
         pays: true,
+        role: true,
+        statutCompte: true,
       },
     },
   };
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService) { }
 
   /**
    * Soumission ou mise à jour d'une candidature mentor (F03)
@@ -255,6 +257,10 @@ export class MentorsService {
     const where: any = {
       statutValidation: AccountStatus.ACTIVE,
       isAvailable: true,
+      user: {
+        statutCompte: AccountStatus.ACTIVE,
+        role: { in: [UserRole.MENTOR, UserRole.EXPERT] },
+      },
     };
 
     if (filter.typesMentoring) {
@@ -409,7 +415,12 @@ export class MentorsService {
       throw new NotFoundException('Fiche mentor introuvable.');
     }
 
-    if (mentor.statutValidation !== AccountStatus.ACTIVE) {
+    if (
+      mentor.statutValidation !== AccountStatus.ACTIVE ||
+      mentor.user.statutCompte !== AccountStatus.ACTIVE ||
+      (mentor.user.role !== UserRole.MENTOR &&
+        mentor.user.role !== UserRole.EXPERT)
+    ) {
       throw new ForbiddenException('Ce profil mentor n’est pas accessible publiquement.');
     }
 

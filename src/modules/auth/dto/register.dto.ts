@@ -13,6 +13,7 @@ import {
   Max,
   Min,
   MinLength,
+  ValidateIf,
 } from 'class-validator';
 import {
   MentorshipType,
@@ -176,7 +177,11 @@ export class RegisterDto {
   biographie?: string;
 
   @ApiPropertyOptional({ description: 'Lien LinkedIn' })
-  @IsString()
+  @ValidateIf((_, v) => typeof v === 'string' && v.trim().length > 0)
+  @IsUrl(
+    { protocols: ['http', 'https'], require_protocol: true },
+    { message: 'URL LinkedIn invalide (http ou https requis).' },
+  )
   @IsOptional()
   linkedinUrl?: string;
 

@@ -359,4 +359,27 @@ describe('AuthService', () => {
     expect(createCall.profile.create.langues).toEqual(['Anglais']);
     expect(createCall.mentorProfile.create.langues).toEqual(['Anglais']);
   });
+
+  it('rejects unwhitelisted external domains in emailRedirectTo and forgotPassword redirectTo', async () => {
+    await expect(
+      service.register({
+        email: 'victim@example.com',
+        password: 'Password123!',
+        nom: 'Diop',
+        prenom: 'Awa',
+        pays: 'Sénégal',
+        role: UserRole.BENEFICIAIRE,
+        consentCgu: true,
+        consentData: true,
+        emailRedirectTo: 'https://evil.example.com/steal-token',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.forgotPassword({
+        email: 'victim@example.com',
+        redirectTo: 'https://evil.example.com/phish-reset',
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
 });

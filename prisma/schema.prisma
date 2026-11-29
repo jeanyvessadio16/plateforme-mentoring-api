@@ -516,9 +516,12 @@ model Masterclass {
   categorie       String
   dateSession     DateTime
   duree           Int
-  lienLive        String?
-  lienReplay      String?
-  statut          MasterclassStatus @default(UPCOMING)
+  lienLive              String?
+  lienReplay            String?
+  googleEventId         String?
+  googleEventHtmlLink   String?
+  googleCalendarOwnerId String?
+  statut                MasterclassStatus @default(UPCOMING)
   maxParticipants Int?
   createdAt       DateTime          @default(now())
   updatedAt       DateTime          @updatedAt

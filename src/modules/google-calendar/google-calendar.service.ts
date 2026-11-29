@@ -175,6 +175,20 @@ export class GoogleCalendarService {
     return trimmed;
   }
 
+  private hasCalendarWriteScope(scope?: string | null): boolean {
+    if (!scope) {
+      return false;
+    }
+    const granted = scope
+      .split(/\s+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    return (
+      granted.includes('https://www.googleapis.com/auth/calendar.events') ||
+      granted.includes('https://www.googleapis.com/auth/calendar')
+    );
+  }
+
   private getStateSigningSecret(clientSecret: string): Uint8Array {
     const raw =
       this.configService.get<string>('GOOGLE_STATE_SECRET')?.trim() ||
@@ -252,6 +266,7 @@ export class GoogleCalendarService {
       where: { userId },
       select: {
         googleEmail: true,
+        scope: true,
         calendarId: true,
         isSyncActive: true,
         createdAt: true,
@@ -259,9 +274,12 @@ export class GoogleCalendarService {
       },
     });
 
+    const scopeGranted = account ? this.hasCalendarWriteScope(account.scope) : false;
+
     return {
       configured: Boolean(config),
-      connected: Boolean(account && account.isSyncActive),
+      connected: Boolean(account && account.isSyncActive && scopeGranted),
+      scopeMissing: Boolean(account && !scopeGranted),
       googleEmail: account?.googleEmail ?? null,
       calendarId: account?.calendarId ?? 'primary',
       connectedAt: account?.createdAt ?? null,
@@ -359,6 +377,17 @@ export class GoogleCalendarService {
     if (!tokens.access_token) {
       throw new BadRequestException(
         'Google n’a renvoyé aucun jeton d’accès valide.',
+      );
+    }
+
+    if (!this.hasCalendarWriteScope(tokens.scope)) {
+      try {
+        await oauth2Client.revokeToken(tokens.access_token);
+      } catch {
+        // Révocation best-effort
+      }
+      throw new BadRequestException(
+        'CALENDAR_SCOPE_MISSING: Veuillez cocher la case d’autorisation Google Agenda sur l’écran Google avant de continuer.',
       );
     }
 
@@ -479,7 +508,11 @@ export class GoogleCalendarService {
       where: { userId: ownerUserId },
     });
 
-    if (!account || !account.isSyncActive) {
+    if (
+      !account ||
+      !account.isSyncActive ||
+      !this.hasCalendarWriteScope(account.scope)
+    ) {
       return null;
     }
 
@@ -795,10 +828,20 @@ export class GoogleCalendarService {
     dateSession: Date;
     dureeMinutes: number;
     existingLienLive?: string | null;
-  }): Promise<{ lienLive: string | null; htmlLink: string | null }> {
+  }): Promise<{
+    eventId: string | null;
+    htmlLink: string | null;
+    ownerUserId: string | null;
+    lienLive: string | null;
+  }> {
     const authCtx = await this.getAuthorizedCalendarClient(params.creatorUserId);
     if (!authCtx) {
-      return { lienLive: params.existingLienLive ?? null, htmlLink: null };
+      return {
+        eventId: null,
+        htmlLink: null,
+        ownerUserId: null,
+        lienLive: params.existingLienLive ?? null,
+      };
     }
 
     const endDate = new Date(
@@ -842,15 +885,104 @@ export class GoogleCalendarService {
         null;
 
       return {
-        lienLive: params.existingLienLive || meetUrl,
+        eventId: inserted.data.id ?? null,
         htmlLink: inserted.data.htmlLink ?? null,
+        ownerUserId: authCtx.ownerUserId,
+        lienLive: params.existingLienLive || meetUrl,
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.logger.warn(
         `Échec création événement Google Agenda pour masterclass ${params.masterclassId}: ${msg}`,
       );
-      return { lienLive: params.existingLienLive ?? null, htmlLink: null };
+      return {
+        eventId: null,
+        htmlLink: null,
+        ownerUserId: null,
+        lienLive: params.existingLienLive ?? null,
+      };
+    }
+  }
+
+  async updateMasterclassCalendarEvent(params: {
+    googleCalendarOwnerId: string;
+    googleEventId: string;
+    titre: string;
+    intervenant: string;
+    description: string;
+    dateSession: Date;
+    dureeMinutes: number;
+    lienLive?: string | null;
+  }): Promise<boolean> {
+    const authCtx = await this.getAuthorizedCalendarClient(
+      params.googleCalendarOwnerId,
+    );
+    if (!authCtx) {
+      return false;
+    }
+
+    const endDate = new Date(
+      params.dateSession.getTime() + Math.max(15, params.dureeMinutes) * 60_000,
+    );
+    const descriptionParts = [
+      `Intervenant : ${params.intervenant}`,
+      '',
+      params.description,
+    ];
+    if (params.lienLive) {
+      descriptionParts.push('', `Lien Live : ${params.lienLive}`);
+    }
+
+    try {
+      await authCtx.calendar.events.patch({
+        calendarId: authCtx.calendarId,
+        eventId: params.googleEventId,
+        requestBody: {
+          summary: `[Masterclass ACCEENT] ${params.titre}`,
+          description: descriptionParts.join('\n'),
+          start: {
+            dateTime: params.dateSession.toISOString(),
+            timeZone: DEFAULT_TIMEZONE,
+          },
+          end: {
+            dateTime: endDate.toISOString(),
+            timeZone: DEFAULT_TIMEZONE,
+          },
+        },
+      });
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `Échec mise à jour événement Google Agenda masterclass (${params.googleEventId}): ${msg}`,
+      );
+      return false;
+    }
+  }
+
+  async deleteMasterclassCalendarEvent(params: {
+    googleCalendarOwnerId: string;
+    googleEventId: string;
+  }): Promise<boolean> {
+    const authCtx = await this.getAuthorizedCalendarClient(
+      params.googleCalendarOwnerId,
+    );
+    if (!authCtx) {
+      return false;
+    }
+
+    try {
+      await authCtx.calendar.events.delete({
+        calendarId: authCtx.calendarId,
+        eventId: params.googleEventId,
+      });
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `Échec suppression événement Google Agenda masterclass (${params.googleEventId}): ${msg}`,
+      );
+      return false;
     }
   }
 }

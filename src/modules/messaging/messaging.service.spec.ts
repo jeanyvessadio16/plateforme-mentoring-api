@@ -31,6 +31,7 @@ describe('MessagingService', () => {
     uploadPrivateFile: vi.fn(),
     createSignedUrl: vi.fn(),
     removeFile: vi.fn(),
+    getSupabaseUrl: vi.fn().mockReturnValue('https://example.supabase.co'),
   };
 
   beforeEach(async () => {
@@ -137,5 +138,30 @@ describe('MessagingService', () => {
     ).rejects.toThrow(BadRequestException);
 
     expect(mockSupabase.uploadPrivateFile).not.toHaveBeenCalled();
+  });
+
+  it('rejects message attachments pointing outside the conversation storage prefix', async () => {
+    mockPrisma.conversation.findUnique.mockResolvedValue({
+      id: 'conv-1',
+      participant1Id: 'u1',
+      participant2Id: 'u2',
+      participant1: { id: 'u1', nom: 'Fall', prenom: 'Oumar', role: UserRole.MENTOR },
+      participant2: { id: 'u2', nom: 'Diop', prenom: 'Binta', role: UserRole.BENEFICIAIRE },
+    });
+
+    await expect(
+      service.sendMessage('u1', 'conv-1', {
+        content: 'Voici le fichier',
+        attachments: [
+          {
+            fileName: 'malicious.pdf',
+            fileUrl:
+              'https://example.supabase.co/storage/v1/object/sign/mentor-documents/messages/conv-other/file.pdf?token=abc',
+            fileSize: 1024,
+            mimeType: 'application/pdf',
+          },
+        ],
+      }),
+    ).rejects.toThrow(BadRequestException);
   });
 });

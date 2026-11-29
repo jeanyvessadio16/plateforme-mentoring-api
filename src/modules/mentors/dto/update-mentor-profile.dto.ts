@@ -5,7 +5,9 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsUrl,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { MentorshipType } from '../../../generated/prisma/client.js';
 
@@ -66,12 +68,20 @@ export class UpdateMentorProfileDto {
   biographie?: string;
 
   @ApiPropertyOptional({ description: 'URL de la photo de profil' })
-  @IsString()
+  @ValidateIf((_, v) => typeof v === 'string' && v.trim().length > 0)
+  @IsUrl(
+    { protocols: ['http', 'https'], require_protocol: true },
+    { message: 'URL de photo invalide (http ou https requis).' },
+  )
   @IsOptional()
   photoUrl?: string;
 
   @ApiPropertyOptional({ description: 'URL du profil LinkedIn' })
-  @IsString()
+  @ValidateIf((_, v) => typeof v === 'string' && v.trim().length > 0)
+  @IsUrl(
+    { protocols: ['http', 'https'], require_protocol: true },
+    { message: 'URL LinkedIn invalide (http ou https requis).' },
+  )
   @IsOptional()
   linkedinUrl?: string;
 

@@ -128,6 +128,7 @@ export class MentoringService {
 
     if (
       mentorProfile.statutValidation !== AccountStatus.ACTIVE ||
+      mentorProfile.user.statutCompte !== AccountStatus.ACTIVE ||
       !mentorProfile.isAvailable
     ) {
       throw new BadRequestException(

@@ -121,16 +121,75 @@ export class AuthService {
     return buffer;
   }
 
-  private resolveEmailRedirectTo(explicitUrl?: string): string {
-    if (explicitUrl && /^https?:\/\//i.test(explicitUrl.trim())) {
-      return explicitUrl.trim();
+  private getAllowedFrontendOrigins(): Set<string> {
+    const origins = new Set<string>([
+      'https://acceent-mentoring.vercel.app',
+      'http://localhost:3000',
+      'http://127.0.0.1:3000',
+    ]);
+
+    const configuredFrontend = this.configService.get<string>('FRONTEND_URL')?.trim();
+    if (configuredFrontend) {
+      try {
+        origins.add(new URL(configuredFrontend).origin);
+      } catch {
+        // Ignorer si FRONTEND_URL est mal formée
+      }
     }
+
+    const corsRaw = this.configService.get<string>('CORS_ORIGIN');
+    if (corsRaw) {
+      for (const entry of corsRaw.split(',')) {
+        const trimmed = entry.trim();
+        if (!trimmed) continue;
+        try {
+          origins.add(new URL(trimmed).origin);
+        } catch {
+          // Ignorer entrée invalide
+        }
+      }
+    }
+
+    return origins;
+  }
+
+  private resolveAllowedFrontendUrl(
+    explicitUrl: string | undefined,
+    defaultPath: string,
+  ): string {
     const configuredFrontend = this.configService.get<string>('FRONTEND_URL')?.trim();
     const baseUrl =
       configuredFrontend && /^https?:\/\//i.test(configuredFrontend)
         ? configuredFrontend.replace(/\/+$/, '')
         : 'https://acceent-mentoring.vercel.app';
-    return `${baseUrl}/auth/callback`;
+
+    if (!explicitUrl || !explicitUrl.trim()) {
+      return `${baseUrl}${defaultPath}`;
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(explicitUrl.trim());
+    } catch {
+      throw new BadRequestException('URL de redirection invalide.');
+    }
+
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new BadRequestException('Protocole de redirection non autorisé.');
+    }
+
+    const allowedOrigins = this.getAllowedFrontendOrigins();
+    if (!allowedOrigins.has(parsed.origin)) {
+      throw new BadRequestException(
+        'Le domaine de redirection demandé n’est pas autorisé.',
+      );
+    }
+
+    return parsed.toString();
+  }
+
+  private resolveEmailRedirectTo(explicitUrl?: string): string {
+    return this.resolveAllowedFrontendUrl(explicitUrl, '/auth/callback');
   }
 
   private normalizeUserLanguage(rawLangue?: string): {
@@ -493,7 +552,7 @@ export class AuthService {
     return {
       message: 'Jeton actualisé avec succès.',
       redirectUrl: user ? this.getRedirectUrl(user) : '/login',
-      dashboardUrl: user ? this.getDashboardUrl(user.role) : '/dashboard',
+      dashboardUrl: user ? this.getDashboardUrl(user.role) : '/',
       session: {
         accessToken: data.session.access_token,
         refreshToken: data.session.refresh_token,
@@ -528,10 +587,14 @@ export class AuthService {
    * F01 - Mot de passe oublié (auth/forgot-password)
    */
   async forgotPassword(dto: ForgotPasswordDto) {
+    const redirectTo = this.resolveAllowedFrontendUrl(
+      dto.redirectTo,
+      '/reset-password',
+    );
     const publicClient = this.supabaseService.getClient();
 
     const { error } = await publicClient.auth.resetPasswordForEmail(dto.email, {
-      redirectTo: dto.redirectTo,
+      redirectTo,
     });
 
     if (error) {
@@ -640,7 +703,7 @@ export class AuthService {
     return {
       message: 'Vérification réussie.',
       redirectUrl: user ? this.getRedirectUrl(user) : '/login',
-      dashboardUrl: user ? this.getDashboardUrl(user.role) : '/dashboard',
+      dashboardUrl: user ? this.getDashboardUrl(user.role) : '/',
       session: data.session
         ? {
           accessToken: data.session.access_token,
