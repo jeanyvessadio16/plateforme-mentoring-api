@@ -121,6 +121,22 @@ enum ReportStatus {
   DISMISSED
 }
 
+enum PublicProfileField {
+  NOM_COMPLET
+  PHOTO
+  PAYS
+  VILLE
+  LOCALISATION
+  NIVEAU_ETUDE
+  SECTEUR_ACTIVITE
+  ANNEES_EXPERIENCE
+  COMPETENCES
+  CENTRES_INTERET
+  OBJECTIFS
+  LANGUES
+  DISPONIBILITE
+}
+
 // ==========================================
 // UTILISATEURS & PROFILS (F01, F02, F03)
 // ==========================================
@@ -189,9 +205,10 @@ model UserProfile {
   objectifs        String[]
   langues          String[]
   disponibilite    String?
-  isPublic         Boolean  @default(true)
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  isPublic         Boolean              @default(true)
+  publicFields     PublicProfileField[] @default([PHOTO, PAYS, VILLE, NIVEAU_ETUDE, SECTEUR_ACTIVITE, ANNEES_EXPERIENCE, COMPETENCES, CENTRES_INTERET, OBJECTIFS, LANGUES, DISPONIBILITE])
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
 
   @@index([secteurActivite])
 }

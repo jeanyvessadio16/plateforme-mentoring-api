@@ -1,9 +1,26 @@
+import 'reflect-metadata';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 import { UsersService } from './users.service.js';
 import { PrismaService } from '../../core/database/prisma.service.js';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import {
+  AccountStatus,
+  MilieuResidence,
+  PublicProfileField,
+  Sexe,
+  UserRole,
+} from '../../generated/prisma/client.js';
+import { DEFAULT_PUBLIC_PROFILE_FIELDS } from './constants/profile-privacy.constants.js';
+import { UpdateProfilePrivacyDto } from './dto/update-profile-privacy.dto.js';
+import { UpdateUserProfileDto } from './dto/update-user-profile.dto.js';
 
 describe('UsersService', () => {
   let service: UsersService;
@@ -191,5 +208,247 @@ describe('UsersService', () => {
       ]),
     );
     expect(result.message).toContain('documents associés supprimés');
+  });
+
+  describe('F02 — Choix granulaire des informations publiques du profil', () => {
+    const sampleUser = {
+      id: 'u-privacy-1',
+      supabaseUid: 'sub-privacy-1',
+      email: 'aminata.diop@example.com',
+      telephone: '+221771234567',
+      nom: 'Diop',
+      prenom: 'Aminata',
+      age: 26,
+      sexe: Sexe.FEMME,
+      milieuResidence: MilieuResidence.URBAIN,
+      situationHandicap: true,
+      pays: 'Sénégal',
+      role: UserRole.MENTOR,
+      statutCompte: AccountStatus.ACTIVE,
+      consentCgu: true,
+      consentData: true,
+      createdAt: new Date('2026-01-15T10:00:00.000Z'),
+      updatedAt: new Date('2026-02-01T10:00:00.000Z'),
+      profile: {
+        id: 'prof-1',
+        userId: 'u-privacy-1',
+        photoUrl: 'https://example.supabase.co/storage/v1/object/public/plateforme-images/avatars/u-privacy-1/pic.png',
+        ville: 'Dakar',
+        localisation: 'Plateau, Rue Carnot',
+        niveauEtude: 'Master 2 Data Science',
+        secteurActivite: 'Numérique & IA',
+        anneesExperience: 5,
+        competences: ['Python', 'Machine Learning'],
+        centresInteret: ['EdTech', 'Leadership féminin'],
+        objectifs: ['Accompagner des jeunes diplômées'],
+        langues: ['Français', 'Wolof', 'Anglais'],
+        disponibilite: 'Samedis matin (2h/semaine)',
+        isPublic: true,
+        publicFields: [...DEFAULT_PUBLIC_PROFILE_FIELDS],
+      },
+      mentorProfile: {
+        id: 'mp-privacy-1',
+        userId: 'u-privacy-1',
+        fonction: 'Lead Data Scientist',
+        organisation: 'Dakar Tech Lab',
+        anneesExperience: 5,
+        expertises: ['Python', 'IA générative'],
+        secteurs: ['Numérique & IA'],
+        langues: ['Français', 'Anglais'],
+        disponibilites: '2 créneaux / semaine',
+        biographie: 'Ingénieure passionnée par la transmission.',
+        photoUrl: 'https://example.supabase.co/storage/v1/object/public/plateforme-images/avatars/u-privacy-1/pic.png',
+        cvUrl: 'cvs/u-privacy-1/cv.pdf',
+        linkedinUrl: 'https://linkedin.com/in/aminata-diop',
+        references: 'Référence confidentielle interne',
+        statutValidation: AccountStatus.ACTIVE,
+        isAvailable: true,
+        verifiedBy: 'admin-1',
+      },
+    };
+
+    it('returns default privacy settings with anonymized last name, hidden precise location, and zero sensitive data leak', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue(sampleUser);
+
+      const pub = await service.getPublicProfile('u-privacy-1');
+
+      expect(pub.id).toBe('u-privacy-1');
+      expect(pub.prenom).toBe('Aminata');
+      // Par défaut, NOM_COMPLET et LOCALISATION ne sont pas activés
+      expect(pub.nom).toBe('D.');
+      expect(pub.localisation).toBeNull();
+      expect(pub.profile.localisation).toBeNull();
+
+      // Champs F02 publics par défaut exposés à plat ET sous `profile`
+      expect(pub.pays).toBe('Sénégal');
+      expect(pub.ville).toBe('Dakar');
+      expect(pub.profile.ville).toBe('Dakar');
+      expect(pub.niveauEtude).toBe('Master 2 Data Science');
+      expect(pub.anneesExperience).toBe(5);
+      expect(pub.competences).toEqual(['Python', 'Machine Learning']);
+      expect(pub.objectifs).toEqual(['Accompagner des jeunes diplômées']);
+      expect(pub.disponibilite).toBe('Samedis matin (2h/semaine)');
+
+      // Profil mentor actif exposé sans CV ni références ni verifiedBy
+      expect(pub.mentorProfile).not.toBeNull();
+      expect(pub.mentorProfile?.fonction).toBe('Lead Data Scientist');
+      expect('cvUrl' in (pub.mentorProfile ?? {})).toBe(false);
+      expect('references' in (pub.mentorProfile ?? {})).toBe(false);
+      expect('verifiedBy' in (pub.mentorProfile ?? {})).toBe(false);
+
+      // Aucune donnée personnelle sensible ne doit jamais apparaître dans la réponse
+      const rawJson = JSON.stringify(pub);
+      expect(rawJson).not.toContain('aminata.diop@example.com');
+      expect(rawJson).not.toContain('+221771234567');
+      expect(rawJson).not.toContain('cvs/u-privacy-1/cv.pdf');
+      expect(rawJson).not.toContain('Référence confidentielle interne');
+      expect('email' in pub).toBe(false);
+      expect('telephone' in pub).toBe(false);
+      expect('age' in pub).toBe(false);
+      expect('sexe' in pub).toBe(false);
+      expect('milieuResidence' in pub).toBe(false);
+      expect('situationHandicap' in pub).toBe(false);
+      expect('supabaseUid' in pub).toBe(false);
+    });
+
+    it('strictly filters public profile according to user-chosen publicFields (including mentorProfile fields)', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue({
+        ...sampleUser,
+        profile: {
+          ...sampleUser.profile,
+          publicFields: [
+            PublicProfileField.NOM_COMPLET,
+            PublicProfileField.LOCALISATION,
+            PublicProfileField.COMPETENCES,
+          ],
+        },
+      });
+
+      const pub = await service.getPublicProfile('u-privacy-1');
+
+      // Champs explicitement choisis par l'utilisateur
+      expect(pub.nom).toBe('Diop');
+      expect(pub.localisation).toBe('Plateau, Rue Carnot');
+      expect(pub.profile.localisation).toBe('Plateau, Rue Carnot');
+      expect(pub.competences).toEqual(['Python', 'Machine Learning']);
+      expect(pub.mentorProfile?.expertises).toEqual(['Python', 'IA générative']);
+
+      // Champs décochés par l'utilisateur => masqués partout (racine, profile et mentorProfile)
+      expect(pub.pays).toBeNull();
+      expect(pub.photoUrl).toBeNull();
+      expect(pub.profile.photoUrl).toBeNull();
+      expect(pub.mentorProfile?.photoUrl).toBeNull();
+      expect(pub.ville).toBeNull();
+      expect(pub.niveauEtude).toBeNull();
+      expect(pub.secteurActivite).toBeNull();
+      expect(pub.mentorProfile?.secteurs).toEqual([]);
+      expect(pub.anneesExperience).toBeNull();
+      expect(pub.mentorProfile?.anneesExperience).toBeNull();
+      expect(pub.centresInteret).toEqual([]);
+      expect(pub.objectifs).toEqual([]);
+      expect(pub.langues).toEqual([]);
+      expect(pub.mentorProfile?.langues).toEqual([]);
+      expect(pub.disponibilite).toBeNull();
+      expect(pub.mentorProfile?.disponibilites).toBeNull();
+    });
+
+    it('honors an intentionally empty publicFields array ([]) without falling back to defaults', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue({
+        ...sampleUser,
+        role: UserRole.BENEFICIAIRE,
+        mentorProfile: null,
+        profile: {
+          ...sampleUser.profile,
+          publicFields: [],
+        },
+      });
+
+      const pub = await service.getPublicProfile('u-privacy-1');
+
+      expect(pub.prenom).toBe('Aminata');
+      expect(pub.nom).toBe('D.');
+      expect(pub.publicFields).toEqual([]);
+      expect(pub.pays).toBeNull();
+      expect(pub.photoUrl).toBeNull();
+      expect(pub.ville).toBeNull();
+      expect(pub.competences).toEqual([]);
+      expect(pub.langues).toEqual([]);
+      expect(pub.mentorProfile).toBeNull();
+    });
+
+    it('throws ForbiddenException (403) when isPublic is false', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue({
+        ...sampleUser,
+        profile: {
+          ...sampleUser.profile,
+          isPublic: false,
+        },
+      });
+
+      await expect(service.getPublicProfile('u-privacy-1')).rejects.toThrow(
+        ForbiddenException,
+      );
+    });
+
+    it('deduplicates and persists publicFields via updatePrivacySettings and rejects empty payloads', async () => {
+      await expect(
+        service.updatePrivacySettings('u-privacy-1', {}),
+      ).rejects.toThrow(BadRequestException);
+
+      mockPrisma.user.findUnique.mockResolvedValue({ id: 'u-privacy-1' });
+      mockPrisma.userProfile.upsert.mockImplementation(async ({ update }) => ({
+        isPublic: update.isPublic ?? true,
+        publicFields: update.publicFields,
+      }));
+
+      const res = await service.updatePrivacySettings('u-privacy-1', {
+        isPublic: true,
+        publicFields: [
+          PublicProfileField.LANGUES,
+          PublicProfileField.PHOTO,
+          PublicProfileField.LANGUES,
+        ],
+      });
+
+      expect(res.publicFields).toEqual([
+        PublicProfileField.PHOTO,
+        PublicProfileField.LANGUES,
+      ]);
+      expect(res.availableFields).toHaveLength(13);
+      expect(res.alwaysPrivateFields).toContain('situationHandicap');
+      expect(res.alwaysPrivateFields).toContain('email');
+    });
+
+    it('validates DTOs: accepts valid PublicProfileField enums and rejects sensitive/unknown fields', () => {
+      const validDto = plainToInstance(
+        UpdateProfilePrivacyDto,
+        {
+          isPublic: 'true',
+          publicFields: [PublicProfileField.PHOTO, PublicProfileField.COMPETENCES],
+        },
+        { enableImplicitConversion: false },
+      );
+      expect(validateSync(validDto)).toHaveLength(0);
+      expect(validDto.isPublic).toBe(true);
+
+      const invalidDto = plainToInstance(
+        UpdateProfilePrivacyDto,
+        {
+          publicFields: ['PHOTO', 'EMAIL', 'SITUATION_HANDICAP'],
+        },
+        { enableImplicitConversion: false },
+      );
+      const errors = validateSync(invalidDto);
+      expect(errors.length).toBeGreaterThan(0);
+
+      const invalidProfileDto = plainToInstance(
+        UpdateUserProfileDto,
+        {
+          publicFields: ['TELEPHONE'],
+        },
+        { enableImplicitConversion: false },
+      );
+      expect(validateSync(invalidProfileDto).length).toBeGreaterThan(0);
+    });
   });
 });

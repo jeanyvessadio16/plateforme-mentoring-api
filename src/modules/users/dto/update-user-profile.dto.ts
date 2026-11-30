@@ -15,7 +15,12 @@ import {
   ValidateIf,
 } from 'class-validator';
 import { ToBoolean } from '../../../common/decorators/to-boolean.decorator.js';
-import { MilieuResidence, Sexe } from '../../../generated/prisma/client.js';
+import {
+  MilieuResidence,
+  PublicProfileField,
+  Sexe,
+} from '../../../generated/prisma/client.js';
+import { DEFAULT_PUBLIC_PROFILE_FIELDS } from '../constants/profile-privacy.constants.js';
 
 export class UpdateUserProfileDto {
   @ApiPropertyOptional({ description: 'Nom de famille' })
@@ -174,4 +179,21 @@ export class UpdateUserProfileDto {
   @IsBoolean()
   @IsOptional()
   isPublic?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Liste des champs du profil F02 rendus visibles sur le profil public lorsque `isPublic` vaut `true`.',
+    enum: PublicProfileField,
+    isArray: true,
+    example: DEFAULT_PUBLIC_PROFILE_FIELDS,
+  })
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsEnum(PublicProfileField, {
+    each: true,
+    message:
+      'Chaque champ sélectionné doit appartenir à la liste des champs publics autorisés (PublicProfileField).',
+  })
+  @IsOptional()
+  publicFields?: PublicProfileField[];
 }

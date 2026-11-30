@@ -11,8 +11,19 @@ import { PrismaService } from '../../core/database/prisma.service.js';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { revokeAllUserTokensNow } from '../../common/security/token-revocation.js';
 import { GoogleCalendarService } from '../google-calendar/google-calendar.service.js';
-import { AccountStatus } from '../../generated/prisma/client.js';
+import {
+  AccountStatus,
+  PublicProfileField,
+  UserRole,
+} from '../../generated/prisma/client.js';
 import { UpdateUserProfileDto } from './dto/update-user-profile.dto.js';
+import { UpdateProfilePrivacyDto } from './dto/update-profile-privacy.dto.js';
+import {
+  ALWAYS_PRIVATE_USER_FIELDS,
+  DEFAULT_PUBLIC_PROFILE_FIELDS,
+  PUBLIC_PROFILE_FIELDS_CATALOG,
+  normalizePublicProfileFields,
+} from './constants/profile-privacy.constants.js';
 
 const PROFILE_AVATAR_BUCKET = 'plateforme-images';
 const PRIVATE_DOCUMENTS_BUCKET = 'mentor-documents';
@@ -89,6 +100,21 @@ export class UsersService {
     if (dto.langues !== undefined) profileUpdateData.langues = dto.langues;
     if (dto.disponibilite !== undefined) profileUpdateData.disponibilite = dto.disponibilite;
     if (dto.isPublic !== undefined) profileUpdateData.isPublic = dto.isPublic;
+    if (dto.publicFields !== undefined) {
+      profileUpdateData.publicFields = normalizePublicProfileFields(
+        dto.publicFields,
+      );
+    }
+
+    const profileCreateData = {
+      competences: [],
+      centresInteret: [],
+      objectifs: [],
+      langues: [],
+      isPublic: true,
+      publicFields: [...DEFAULT_PUBLIC_PROFILE_FIELDS],
+      ...profileUpdateData,
+    };
 
     return this.prisma.user.update({
       where: { id: userId },
@@ -96,7 +122,7 @@ export class UsersService {
         ...userUpdateData,
         profile: {
           upsert: {
-            create: profileUpdateData,
+            create: profileCreateData,
             update: profileUpdateData,
           },
         },
@@ -106,6 +132,96 @@ export class UsersService {
         mentorProfile: true,
       },
     });
+  }
+
+  /**
+   * Récupère la configuration de confidentialité du profil public de l'utilisateur connecté (F02)
+   */
+  async getPrivacySettings(userId: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        profile: {
+          select: {
+            isPublic: true,
+            publicFields: true,
+          },
+        },
+      },
+    });
+
+    if (!user) {
+      throw new NotFoundException('Utilisateur introuvable.');
+    }
+
+    const isPublic = user.profile?.isPublic ?? true;
+    const publicFields = normalizePublicProfileFields(
+      user.profile?.publicFields ?? DEFAULT_PUBLIC_PROFILE_FIELDS,
+    );
+
+    return {
+      userId: user.id,
+      isPublic,
+      publicFields,
+      availableFields: PUBLIC_PROFILE_FIELDS_CATALOG,
+      alwaysPrivateFields: ALWAYS_PRIVATE_USER_FIELDS,
+    };
+  }
+
+  /**
+   * Met à jour l'interrupteur global `isPublic` et/ou la sélection de champs publics `publicFields` (F02)
+   */
+  async updatePrivacySettings(userId: string, dto: UpdateProfilePrivacyDto) {
+    if (dto.isPublic === undefined && dto.publicFields === undefined) {
+      throw new BadRequestException(
+        'Veuillez fournir au moins un paramètre de confidentialité (isPublic ou publicFields).',
+      );
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true },
+    });
+
+    if (!user) {
+      throw new NotFoundException('Utilisateur introuvable.');
+    }
+
+    const normalizedFields =
+      dto.publicFields !== undefined
+        ? normalizePublicProfileFields(dto.publicFields)
+        : undefined;
+
+    const updatedProfile = await this.prisma.userProfile.upsert({
+      where: { userId },
+      create: {
+        userId,
+        competences: [],
+        centresInteret: [],
+        objectifs: [],
+        langues: [],
+        isPublic: dto.isPublic ?? true,
+        publicFields: normalizedFields ?? [...DEFAULT_PUBLIC_PROFILE_FIELDS],
+      },
+      update: {
+        ...(dto.isPublic !== undefined ? { isPublic: dto.isPublic } : {}),
+        ...(normalizedFields !== undefined
+          ? { publicFields: normalizedFields }
+          : {}),
+      },
+    });
+
+    return {
+      message: 'Paramètres de confidentialité mis à jour avec succès.',
+      userId: user.id,
+      isPublic: updatedProfile.isPublic,
+      publicFields: normalizePublicProfileFields(
+        updatedProfile.publicFields ?? DEFAULT_PUBLIC_PROFILE_FIELDS,
+      ),
+      availableFields: PUBLIC_PROFILE_FIELDS_CATALOG,
+      alwaysPrivateFields: ALWAYS_PRIVATE_USER_FIELDS,
+    };
   }
 
   private detectImageFormat(buffer: Buffer): { mimeType: string; ext: string } | null {
@@ -222,6 +338,7 @@ export class UsersService {
           objectifs: [],
           langues: [],
           isPublic: true,
+          publicFields: [...DEFAULT_PUBLIC_PROFILE_FIELDS],
         },
         update: {
           photoUrl: publicUrl,
@@ -289,13 +406,15 @@ export class UsersService {
   }
 
   /**
-   * Récupère le profil public d'un utilisateur (si autorisé)
+   * Récupère le profil public d'un utilisateur en ne retournant que les informations
+   * explicitement autorisées par l'utilisateur (`isPublic` + `publicFields` — Règle F02 / RGPD)
    */
   async getPublicProfile(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       include: {
         profile: true,
+        mentorProfile: true,
       },
     });
 
@@ -311,19 +430,98 @@ export class UsersService {
       throw new ForbiddenException('Ce profil est privé.');
     }
 
-    // Filtre des informations privées (RGPD)
+    const allowedFields = new Set<PublicProfileField>(
+      user.profile.publicFields ?? DEFAULT_PUBLIC_PROFILE_FIELDS,
+    );
+    const has = (field: PublicProfileField) => allowedFields.has(field);
+
+    const trimmedNom = (user.nom ?? '').trim();
+    const publicNom = has(PublicProfileField.NOM_COMPLET)
+      ? trimmedNom
+      : trimmedNom
+        ? `${trimmedNom.charAt(0)}.`
+        : '';
+
+    const filteredProfile = {
+      photoUrl: has(PublicProfileField.PHOTO)
+        ? (user.profile.photoUrl ?? null)
+        : null,
+      ville: has(PublicProfileField.VILLE)
+        ? (user.profile.ville ?? null)
+        : null,
+      localisation: has(PublicProfileField.LOCALISATION)
+        ? (user.profile.localisation ?? null)
+        : null,
+      niveauEtude: has(PublicProfileField.NIVEAU_ETUDE)
+        ? (user.profile.niveauEtude ?? null)
+        : null,
+      secteurActivite: has(PublicProfileField.SECTEUR_ACTIVITE)
+        ? (user.profile.secteurActivite ?? null)
+        : null,
+      anneesExperience: has(PublicProfileField.ANNEES_EXPERIENCE)
+        ? user.profile.anneesExperience
+        : null,
+      competences: has(PublicProfileField.COMPETENCES)
+        ? user.profile.competences
+        : [],
+      centresInteret: has(PublicProfileField.CENTRES_INTERET)
+        ? user.profile.centresInteret
+        : [],
+      objectifs: has(PublicProfileField.OBJECTIFS)
+        ? user.profile.objectifs
+        : [],
+      langues: has(PublicProfileField.LANGUES) ? user.profile.langues : [],
+      disponibilite: has(PublicProfileField.DISPONIBILITE)
+        ? (user.profile.disponibilite ?? null)
+        : null,
+    };
+
+    const isActiveMentorOrExpert =
+      (user.role === UserRole.MENTOR || user.role === UserRole.EXPERT) &&
+      Boolean(user.mentorProfile) &&
+      user.mentorProfile?.statutValidation === AccountStatus.ACTIVE;
+
+    const publicMentorProfile =
+      isActiveMentorOrExpert && user.mentorProfile
+        ? {
+            id: user.mentorProfile.id,
+            fonction: user.mentorProfile.fonction,
+            organisation: user.mentorProfile.organisation,
+            anneesExperience: has(PublicProfileField.ANNEES_EXPERIENCE)
+              ? user.mentorProfile.anneesExperience
+              : null,
+            expertises: has(PublicProfileField.COMPETENCES)
+              ? user.mentorProfile.expertises
+              : [],
+            secteurs: has(PublicProfileField.SECTEUR_ACTIVITE)
+              ? user.mentorProfile.secteurs
+              : [],
+            langues: has(PublicProfileField.LANGUES)
+              ? user.mentorProfile.langues
+              : [],
+            disponibilites: has(PublicProfileField.DISPONIBILITE)
+              ? (user.mentorProfile.disponibilites ?? null)
+              : null,
+            photoUrl: has(PublicProfileField.PHOTO)
+              ? (user.mentorProfile.photoUrl ?? null)
+              : null,
+            biographie: user.mentorProfile.biographie,
+            linkedinUrl: user.mentorProfile.linkedinUrl ?? null,
+            isAvailable: user.mentorProfile.isAvailable,
+          }
+        : null;
+
     return {
       id: user.id,
       prenom: user.prenom,
-      nom: user.nom.charAt(0) + '.', // Anonymisation partielle du nom sur profil public
-      pays: user.pays,
-      photoUrl: user.profile.photoUrl,
-      ville: user.profile.ville,
-      niveauEtude: user.profile.niveauEtude,
-      secteurActivite: user.profile.secteurActivite,
-      competences: user.profile.competences,
-      centresInteret: user.profile.centresInteret,
-      langues: user.profile.langues,
+      nom: publicNom,
+      pays: has(PublicProfileField.PAYS) ? user.pays : null,
+      role: user.role,
+      createdAt: user.createdAt,
+      publicFields: normalizePublicProfileFields(Array.from(allowedFields)),
+      ...filteredProfile,
+      profile: filteredProfile,
+      mentorProfile: publicMentorProfile,
     };
   }
 
