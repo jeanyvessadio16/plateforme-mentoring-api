@@ -8,6 +8,7 @@ import {
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { SessionsService } from './sessions.service.js';
 import { PrismaService } from '../../core/database/prisma.service.js';
+import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import {
   AccountStatus,
   NotificationType,
@@ -42,6 +43,10 @@ describe('SessionsService', () => {
   };
 
   const mockEmitter = { emit: vi.fn() };
+  const mockSupabase = {
+    uploadValidatedPublicImage: vi.fn(),
+    removeOwnedPublicImageBestEffort: vi.fn(),
+  };
 
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -50,6 +55,7 @@ describe('SessionsService', () => {
         SessionsService,
         { provide: PrismaService, useValue: mockPrisma },
         { provide: EventEmitter2, useValue: mockEmitter },
+        { provide: SupabaseService, useValue: mockSupabase },
       ],
     }).compile();
 
@@ -286,5 +292,69 @@ describe('SessionsService', () => {
         dateFin: '2026-12-09T11:00:00.000Z',
       }),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('uploads session visual via SupabaseService and cleans up previous hosted visual', async () => {
+    const oldHostedUrl =
+      'https://example.supabase.co/storage/v1/object/public/plateforme-images/sessions/mentor-1/old.png';
+    const newHostedUrl =
+      'https://example.supabase.co/storage/v1/object/public/plateforme-images/sessions/mentor-1/new.webp';
+
+    mockPrisma.mentorshipSession.findUnique.mockResolvedValue({
+      id: 'sess-vis-1',
+      mentorId: 'mentor-1',
+      menteeId: 'mentee-1',
+      imageUrl: oldHostedUrl,
+      status: SessionStatus.SCHEDULED,
+      slot: null,
+    });
+    mockSupabase.uploadValidatedPublicImage.mockResolvedValue(newHostedUrl);
+    mockPrisma.mentorshipSession.update.mockResolvedValue({
+      id: 'sess-vis-1',
+      imageUrl: newHostedUrl,
+    });
+
+    const result = await service.updateSessionVisual(
+      'mentor-1',
+      UserRole.MENTOR,
+      'sess-vis-1',
+      { imageBase64: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=' },
+    );
+
+    expect(result.imageUrl).toBe(newHostedUrl);
+    expect(mockSupabase.uploadValidatedPublicImage).toHaveBeenCalledWith(
+      expect.stringContaining('data:image/webp;base64,'),
+      'sessions/mentor-1',
+    );
+    expect(mockSupabase.removeOwnedPublicImageBestEffort).toHaveBeenCalledWith(
+      oldHostedUrl,
+      'sessions/mentor-1',
+    );
+  });
+
+  it('prevents a mentor from forging a session on behalf of another mentor or without an active relationship', async () => {
+    mockPrisma.mentorProfile.findFirst.mockResolvedValue({ userId: 'victim-mentor' });
+
+    await expect(
+      service.bookSession('attacker-mentor', UserRole.MENTOR, {
+        mentorId: 'victim-mentor',
+        menteeId: 'victim-mentee',
+        titre: 'Session forgée',
+        dateDebut: '2026-12-10T10:00:00.000Z',
+        dateFin: '2026-12-10T11:00:00.000Z',
+      }),
+    ).rejects.toThrow(ForbiddenException);
+
+    mockPrisma.mentorshipProgram.findFirst.mockResolvedValue(null);
+    mockPrisma.mentorshipRequest.findFirst.mockResolvedValue(null);
+
+    await expect(
+      service.bookSession('attacker-mentor', UserRole.MENTOR, {
+        menteeId: 'unconnected-mentee',
+        titre: 'Session sans relation acceptée',
+        dateDebut: '2026-12-10T10:00:00.000Z',
+        dateFin: '2026-12-10T11:00:00.000Z',
+      }),
+    ).rejects.toThrow(ForbiddenException);
   });
 });

@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PrismaService } from '../../core/database/prisma.service.js';
+import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { GoogleCalendarService } from '../google-calendar/google-calendar.service.js';
 import {
   AccountStatus,
@@ -35,6 +36,7 @@ export class MasterclassesService {
     categorie: true,
     dateSession: true,
     duree: true,
+    imageUrl: true,
     statut: true,
     maxParticipants: true,
     createdAt: true,
@@ -48,7 +50,8 @@ export class MasterclassesService {
     private readonly prisma: PrismaService,
     private readonly eventEmitter: EventEmitter2,
     @Optional() private readonly googleCalendarService?: GoogleCalendarService,
-  ) { }
+    @Optional() private readonly supabaseService?: SupabaseService,
+  ) {}
 
   private emitNotification(payload: CreateNotificationEvent): void {
     this.eventEmitter.emit(NOTIFICATION_CREATE_EVENT, payload);
@@ -129,6 +132,13 @@ export class MasterclassesService {
 
     if (!masterclass) {
       throw new NotFoundException('Masterclass introuvable.');
+    }
+
+    if (
+      masterclass.statut === MasterclassStatus.CANCELLED &&
+      userRole !== UserRole.ADMIN
+    ) {
+      throw new BadRequestException('Cette masterclass a été annulée.');
     }
 
     const canBypassRegistration =
@@ -266,6 +276,14 @@ export class MasterclassesService {
   }
 
   async create(dto: CreateMasterclassDto, createdById?: string) {
+    let resolvedImageUrl: string | null = dto.imageUrl?.trim() || null;
+    if (dto.imageBase64?.trim() && this.supabaseService) {
+      resolvedImageUrl = await this.supabaseService.uploadValidatedPublicImage(
+        dto.imageBase64,
+        `masterclasses/${createdById || 'admin'}`,
+      );
+    }
+
     const created = await this.prisma.masterclass.create({
       data: {
         createdById: createdById ?? null,
@@ -275,6 +293,7 @@ export class MasterclassesService {
         categorie: dto.categorie,
         dateSession: new Date(dto.dateSession),
         duree: dto.duree,
+        imageUrl: resolvedImageUrl,
         lienLive: dto.lienLive ?? null,
         lienReplay: dto.lienReplay ?? null,
         statut: dto.statut ?? MasterclassStatus.UPCOMING,
@@ -327,6 +346,16 @@ export class MasterclassesService {
     }
     this.assertCanManageMasterclass(existing, actor);
 
+    let nextImageUrl: string | null | undefined = undefined;
+    if (dto.imageBase64?.trim() && this.supabaseService) {
+      nextImageUrl = await this.supabaseService.uploadValidatedPublicImage(
+        dto.imageBase64,
+        `masterclasses/${existing.createdById || actor?.id || 'admin'}`,
+      );
+    } else if (dto.imageUrl !== undefined) {
+      nextImageUrl = dto.imageUrl?.trim() || null;
+    }
+
     const updated = await this.prisma.masterclass.update({
       where: { id },
       data: {
@@ -338,6 +367,7 @@ export class MasterclassesService {
           ? { dateSession: new Date(dto.dateSession) }
           : {}),
         ...(dto.duree !== undefined ? { duree: dto.duree } : {}),
+        ...(nextImageUrl !== undefined ? { imageUrl: nextImageUrl } : {}),
         ...(dto.lienLive !== undefined ? { lienLive: dto.lienLive } : {}),
         ...(dto.lienReplay !== undefined ? { lienReplay: dto.lienReplay } : {}),
         ...(dto.statut !== undefined ? { statut: dto.statut } : {}),
@@ -346,6 +376,18 @@ export class MasterclassesService {
           : {}),
       },
     });
+
+    if (
+      nextImageUrl !== undefined &&
+      existing.imageUrl &&
+      existing.imageUrl !== nextImageUrl &&
+      this.supabaseService
+    ) {
+      await this.supabaseService.removeOwnedPublicImageBestEffort(
+        existing.imageUrl,
+        `masterclasses/${existing.createdById || 'admin'}`,
+      );
+    }
 
     if (
       this.googleCalendarService &&
@@ -393,6 +435,14 @@ export class MasterclassesService {
     }
 
     await this.prisma.masterclass.delete({ where: { id } });
+
+    if (existing.imageUrl && this.supabaseService) {
+      await this.supabaseService.removeOwnedPublicImageBestEffort(
+        existing.imageUrl,
+        `masterclasses/${existing.createdById || 'admin'}`,
+      );
+    }
+
     return { message: 'Masterclass supprimée.' };
   }
 

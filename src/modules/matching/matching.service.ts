@@ -17,7 +17,6 @@ export interface RecommendationResult {
   mentorProfileId: string;
   nom: string;
   prenom: string;
-  email: string;
   photoUrl: string | null;
   fonction: string;
   organisation: string;
@@ -137,7 +136,6 @@ export class MatchingService {
         mentorProfileId: mentor.id,
         nom: mentor.user.nom,
         prenom: mentor.user.prenom,
-        email: mentor.user.email,
         photoUrl: mentor.photoUrl || mentor.user.profile?.photoUrl || null,
         fonction: mentor.fonction,
         organisation: mentor.organisation,
@@ -233,7 +231,6 @@ export class MatchingService {
             mentorProfileId: r.mentor.id,
             nom: r.mentor.user.nom,
             prenom: r.mentor.user.prenom,
-            email: r.mentor.user.email,
             photoUrl: r.mentor.photoUrl || r.mentor.user.profile?.photoUrl || null,
             fonction: r.mentor.fonction,
             organisation: r.mentor.organisation,

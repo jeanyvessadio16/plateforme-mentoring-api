@@ -1,5 +1,14 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEmail, IsOptional, IsString } from 'class-validator';
+import { IsEmail, IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
+
+const ALLOWED_OTP_TYPES = [
+  'signup',
+  'recovery',
+  'magiclink',
+  'email_change',
+  'invite',
+  'email',
+] as const;
 
 export class VerifyOtpDto {
   @ApiPropertyOptional({
@@ -7,6 +16,7 @@ export class VerifyOtpDto {
     example: 'fatou.diop@example.com',
   })
   @IsEmail({}, { message: 'Format d’adresse e-mail invalide.' })
+  @MaxLength(254)
   @IsOptional()
   email?: string;
 
@@ -15,6 +25,7 @@ export class VerifyOtpDto {
     example: '123456',
   })
   @IsString()
+  @MaxLength(64)
   @IsOptional()
   token?: string;
 
@@ -22,15 +33,16 @@ export class VerifyOtpDto {
     description: 'Jeton token_hash reçu dans le lien de confirmation e-mail',
   })
   @IsString()
+  @MaxLength(512)
   @IsOptional()
   tokenHash?: string;
 
   @ApiPropertyOptional({
     description: 'Type d’opération de vérification',
-    enum: ['signup', 'recovery', 'magiclink', 'email_change'],
-    default: 'signup',
+    enum: ALLOWED_OTP_TYPES,
   })
   @IsString()
+  @IsIn(ALLOWED_OTP_TYPES)
   @IsOptional()
-  type?: 'signup' | 'recovery' | 'magiclink' | 'email_change' = 'signup';
+  type?: (typeof ALLOWED_OTP_TYPES)[number];
 }

@@ -11,6 +11,10 @@ import PDFDocument from 'pdfkit';
 import { PrismaService } from '../../core/database/prisma.service.js';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import {
+  clearUserTokenRevocation,
+  revokeAllUserTokensNow,
+} from '../../common/security/token-revocation.js';
+import {
   AccountStatus,
   MilieuResidence,
   NotificationType,
@@ -42,25 +46,29 @@ function metaString(value: unknown, fallback = ''): string {
   return typeof value === 'string' && value.trim().length > 0 ? value : fallback;
 }
 
-function sanitizeCsvCell(value: unknown): string {
+function formatExportValue(value: unknown): string {
   if (value === null || value === undefined) {
     return '';
   }
-  let str: string;
   if (typeof value === 'string') {
-    str = value;
-  } else if (
+    return value;
+  }
+  if (
     typeof value === 'number' ||
     typeof value === 'boolean' ||
     typeof value === 'bigint'
   ) {
-    str = String(value);
-  } else if (value instanceof Date) {
-    str = value.toISOString();
-  } else {
-    str = JSON.stringify(value);
+    return String(value);
   }
-  if (/^[\t\r ]*[=+\-@]/.test(str)) {
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  return JSON.stringify(value);
+}
+
+function sanitizeCsvCell(value: unknown): string {
+  const str = formatExportValue(value);
+  if (/^[\t\r\n ]*[=+\-@|]/.test(str)) {
     return `'${str}`;
   }
   return str;
@@ -448,19 +456,43 @@ export class AdminService {
       include: { mentorProfile: true },
     });
 
+    if (
+      (dto.status === AccountStatus.SUSPENDED ||
+        dto.status === AccountStatus.REJECTED) &&
+      this.prisma.availabilitySlot?.updateMany
+    ) {
+      await this.prisma.availabilitySlot.updateMany({
+        where: { mentorId: userId, isActive: true },
+        data: { isActive: false },
+      });
+    }
+
     if (user.supabaseUid) {
+      if (
+        dto.status === AccountStatus.SUSPENDED ||
+        dto.status === AccountStatus.REJECTED
+      ) {
+        revokeAllUserTokensNow(user.supabaseUid);
+      } else if (dto.status === AccountStatus.ACTIVE) {
+        clearUserTokenRevocation(user.supabaseUid);
+      }
+
       try {
         const adminClient = this.supabaseService.getAdminClient();
+        const isBlocked =
+          dto.status === AccountStatus.SUSPENDED ||
+          dto.status === AccountStatus.REJECTED;
         await adminClient.auth.admin.updateUserById(user.supabaseUid, {
-          user_metadata: {
+          app_metadata: {
             status: dto.status,
             statutCompte: dto.status,
           },
+          ban_duration: isBlocked ? '876000h' : 'none',
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         this.logger.warn(
-          `Échec non bloquant de synchronisation metadata Supabase (${user.supabaseUid}): ${msg}`,
+          `Échec non bloquant de synchronisation app_metadata Supabase (${user.supabaseUid}): ${msg}`,
         );
       }
     }
@@ -517,7 +549,7 @@ export class AdminService {
       try {
         const adminClient = this.supabaseService.getAdminClient();
         await adminClient.auth.admin.updateUserById(user.supabaseUid, {
-          user_metadata: { role },
+          app_metadata: { role },
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -568,18 +600,32 @@ export class AdminService {
           continue;
         }
 
+        const appMeta = (authUser.app_metadata || {}) as Record<string, unknown>;
         const meta = (authUser.user_metadata || {}) as Record<string, unknown>;
-        const rawRole = metaString(
-          meta.role,
-          metaString(meta.account_type, 'BENEFICIAIRE'),
+        const trustedAppRole = metaString(appMeta.role).toUpperCase();
+        const requestedSelfRole = metaString(
+          meta.account_type,
+          metaString(meta.role, 'BENEFICIAIRE'),
         ).toUpperCase();
-        const role =
-          rawRole === 'MENTOR' ||
-          rawRole === 'EXPERT' ||
-          rawRole === 'PARTENAIRE' ||
-          rawRole === 'ADMIN'
-            ? (rawRole as UserRole)
-            : UserRole.BENEFICIAIRE;
+
+        // SÉCURITÉ CRITIQUE : user_metadata est modifiable par le client ; seul app_metadata
+        // (géré par service_role) peut octroyer le rôle ADMIN.
+        let role: UserRole = UserRole.BENEFICIAIRE;
+        if (
+          trustedAppRole === 'ADMIN' ||
+          trustedAppRole === 'MENTOR' ||
+          trustedAppRole === 'EXPERT' ||
+          trustedAppRole === 'PARTENAIRE' ||
+          trustedAppRole === 'BENEFICIAIRE'
+        ) {
+          role = trustedAppRole as UserRole;
+        } else if (
+          requestedSelfRole === 'MENTOR' ||
+          requestedSelfRole === 'EXPERT' ||
+          requestedSelfRole === 'PARTENAIRE'
+        ) {
+          role = requestedSelfRole as UserRole;
+        }
 
         const rawSexe = metaString(meta.sexe).toUpperCase();
         const sexe =
@@ -603,7 +649,8 @@ export class AdminService {
             pays: metaString(meta.country),
             role,
             statutCompte:
-              role === UserRole.BENEFICIAIRE || role === UserRole.ADMIN
+              role === UserRole.BENEFICIAIRE ||
+              (role === UserRole.ADMIN && trustedAppRole === 'ADMIN')
                 ? AccountStatus.ACTIVE
                 : AccountStatus.PENDING,
             sexe,
@@ -630,7 +677,9 @@ export class AdminService {
   }
 
   async listPrograms(page = 1, limit = 20) {
-    const skip = (page - 1) * limit;
+    const safePage = Math.max(1, Math.floor(Number(page) || 1));
+    const safeLimit = Math.min(100, Math.max(1, Math.floor(Number(limit) || 20)));
+    const skip = (safePage - 1) * safeLimit;
     const [total, data] = await Promise.all([
       this.prisma.mentorshipProgram.count(),
       this.prisma.mentorshipProgram.findMany({
@@ -641,18 +690,25 @@ export class AdminService {
         },
         orderBy: { createdAt: 'desc' },
         skip,
-        take: limit,
+        take: safeLimit,
       }),
     ]);
 
     return {
       data,
-      meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
+      meta: {
+        total,
+        page: safePage,
+        limit: safeLimit,
+        totalPages: Math.ceil(total / safeLimit),
+      },
     };
   }
 
   async listSessions(page = 1, limit = 20) {
-    const skip = (page - 1) * limit;
+    const safePage = Math.max(1, Math.floor(Number(page) || 1));
+    const safeLimit = Math.min(100, Math.max(1, Math.floor(Number(limit) || 20)));
+    const skip = (safePage - 1) * safeLimit;
     const [total, data] = await Promise.all([
       this.prisma.mentorshipSession.count(),
       this.prisma.mentorshipSession.findMany({
@@ -662,13 +718,18 @@ export class AdminService {
         },
         orderBy: { dateDebut: 'desc' },
         skip,
-        take: limit,
+        take: safeLimit,
       }),
     ]);
 
     return {
       data,
-      meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
+      meta: {
+        total,
+        page: safePage,
+        limit: safeLimit,
+        totalPages: Math.ceil(total / safeLimit),
+      },
     };
   }
 
@@ -881,6 +942,21 @@ export class AdminService {
       },
     });
 
+    const excelRows = users.map((u) => ({
+      id: formatExportValue(u.id),
+      email: formatExportValue(u.email),
+      nom: formatExportValue(u.nom),
+      prenom: formatExportValue(u.prenom),
+      role: formatExportValue(u.role),
+      statutCompte: formatExportValue(u.statutCompte),
+      pays: formatExportValue(u.pays),
+      age: u.age ?? '',
+      sexe: formatExportValue(u.sexe),
+      milieuResidence: formatExportValue(u.milieuResidence),
+      situationHandicap: u.situationHandicap ? 'Oui' : 'Non',
+      createdAt: u.createdAt.toISOString(),
+    }));
+
     const rows = users.map((u) => ({
       id: sanitizeCsvCell(u.id),
       email: sanitizeCsvCell(u.email),
@@ -913,7 +989,7 @@ export class AdminService {
         { header: 'SDH', key: 'situationHandicap', width: 8 },
         { header: 'Date inscription', key: 'createdAt', width: 24 },
       ];
-      sheet.addRows(rows);
+      sheet.addRows(excelRows);
       const arrayBuffer = await workbook.xlsx.writeBuffer();
       return {
         buffer: Buffer.from(arrayBuffer as ArrayBuffer),

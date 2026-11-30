@@ -24,6 +24,7 @@ import { CreateSlotDto } from './dto/create-slot.dto.js';
 import { UpdateSlotDto } from './dto/update-slot.dto.js';
 import { BookSessionDto } from './dto/book-session.dto.js';
 import { RescheduleSessionDto } from './dto/reschedule-session.dto.js';
+import { UpdateSessionVisualDto } from './dto/update-session-visual.dto.js';
 import { CompleteSessionDto } from './dto/complete-session.dto.js';
 import { SessionFeedbackDto } from './dto/session-feedback.dto.js';
 import { ListSessionsDto } from './dto/list-sessions.dto.js';
@@ -62,6 +63,8 @@ export class SessionsController {
     return this.sessionsService.getMentorSlots(mentorId);
   }
 
+  @Roles(UserRole.MENTOR, UserRole.EXPERT, UserRole.ADMIN)
+  @RequireActiveAccount()
   @Patch('slots/:slotId')
   @ApiOperation({ summary: 'F09 - Modifier un créneau de disponibilité' })
   async updateSlot(
@@ -73,6 +76,8 @@ export class SessionsController {
     return this.sessionsService.updateSlot(userId, userRole, slotId, dto);
   }
 
+  @Roles(UserRole.MENTOR, UserRole.EXPERT, UserRole.ADMIN)
+  @RequireActiveAccount()
   @Delete('slots/:slotId')
   @ApiOperation({ summary: 'F09 - Supprimer un créneau de disponibilité' })
   async deleteSlot(
@@ -87,6 +92,7 @@ export class SessionsController {
   // SESSIONS
   // ==========================================
 
+  @RequireActiveAccount()
   @Post()
   @ApiOperation({ summary: 'F09 - Réserver une session de mentoring' })
   @ApiResponse({ status: 201, description: 'Session réservée et parties notifiées.' })
@@ -117,6 +123,7 @@ export class SessionsController {
     return this.sessionsService.getSessionById(userId, userRole, sessionId);
   }
 
+  @RequireActiveAccount()
   @Patch(':id/reschedule')
   @ApiOperation({ summary: 'F09 - Reporter une session de mentoring' })
   async rescheduleSession(
@@ -128,6 +135,7 @@ export class SessionsController {
     return this.sessionsService.rescheduleSession(userId, userRole, sessionId, dto);
   }
 
+  @RequireActiveAccount()
   @Patch(':id/cancel')
   @ApiOperation({ summary: 'F09 - Annuler une session et libérer le créneau ponctuel' })
   async cancelSession(
@@ -138,6 +146,7 @@ export class SessionsController {
     return this.sessionsService.cancelSession(userId, userRole, sessionId);
   }
 
+  @RequireActiveAccount()
   @Patch(':id/complete')
   @ApiOperation({ summary: 'F09 - Clôturer une session réalisée' })
   async completeSession(
@@ -149,6 +158,7 @@ export class SessionsController {
     return this.sessionsService.completeSession(userId, userRole, sessionId, dto);
   }
 
+  @RequireActiveAccount()
   @Patch(':id/feedback')
   @ApiOperation({ summary: 'F09 - Déposer un retour et une note de satisfaction sur une session' })
   async submitFeedback(
@@ -160,6 +170,7 @@ export class SessionsController {
     return this.sessionsService.submitFeedback(userId, userRole, sessionId, dto);
   }
 
+  @RequireActiveAccount()
   @Post(':id/sync-calendar')
   @ApiOperation({
     summary: 'F09 - Synchroniser une session vers Google Agenda et générer un lien Google Meet',
@@ -173,6 +184,26 @@ export class SessionsController {
       userId,
       userRole,
       sessionId,
+    );
+  }
+
+  @Roles(UserRole.MENTOR, UserRole.EXPERT, UserRole.ADMIN)
+  @RequireActiveAccount()
+  @Patch(':id/visual')
+  @ApiOperation({
+    summary: 'F09 - Ajouter, remplacer ou supprimer le visuel d’une session de mentoring',
+  })
+  async updateSessionVisual(
+    @CurrentUser('id') userId: string,
+    @CurrentUser('role') userRole: UserRole,
+    @Param('id') sessionId: string,
+    @Body() dto: UpdateSessionVisualDto,
+  ) {
+    return this.sessionsService.updateSessionVisual(
+      userId,
+      userRole,
+      sessionId,
+      dto,
     );
   }
 }

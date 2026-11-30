@@ -9,6 +9,7 @@ import {
   IsUrl,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { MasterclassStatus } from '../../../generated/prisma/client.js';
 
@@ -48,6 +49,19 @@ export class UpdateMasterclassDto {
   @Min(1)
   @IsOptional()
   duree?: number;
+
+  @ApiPropertyOptional({ description: 'URL du visuel (chaîne vide pour supprimer le visuel)' })
+  @ValidateIf((_, v) => v !== null && v !== undefined && v !== '')
+  @IsString()
+  @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+  @IsOptional()
+  imageUrl?: string | null;
+
+  @ApiPropertyOptional({ description: 'Nouveau visuel encodé en base64 (JPG, PNG, WEBP <= 5 Mo)' })
+  @IsString()
+  @MaxLength(8000000)
+  @IsOptional()
+  imageBase64?: string;
 
   @ApiPropertyOptional()
   @IsUrl({ protocols: ['http', 'https'], require_protocol: true })

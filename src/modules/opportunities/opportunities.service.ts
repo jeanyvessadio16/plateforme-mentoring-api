@@ -28,12 +28,10 @@ export class OpportunitiesService {
     const limit = filter.limit || 12;
     const skip = (page - 1) * limit;
 
-    const where: Prisma.OpportunityWhereInput = {};
-    const targetStatus = filter.status ?? OpportunityStatus.ACTIVE;
-    where.status = targetStatus;
-    if (targetStatus === OpportunityStatus.ACTIVE) {
-      where.dateExpiration = { gte: new Date() };
-    }
+    const where: Prisma.OpportunityWhereInput = {
+      status: OpportunityStatus.ACTIVE,
+      dateExpiration: { gte: new Date() },
+    };
 
     if (filter.categorie) {
       where.categorie = filter.categorie;
@@ -82,6 +80,17 @@ export class OpportunitiesService {
       throw new NotFoundException('Opportunité introuvable.');
     }
 
+    return opportunity;
+  }
+
+  async findPublicById(id: string) {
+    const opportunity = await this.findById(id);
+    if (
+      opportunity.status !== OpportunityStatus.ACTIVE ||
+      (opportunity.dateExpiration && opportunity.dateExpiration < new Date())
+    ) {
+      throw new NotFoundException('Opportunité introuvable ou expirée.');
+    }
     return opportunity;
   }
 

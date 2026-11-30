@@ -11,6 +11,10 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../core/database/prisma.service.js';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import {
+  revokeAccessToken,
+  revokeAllUserTokensNow,
+} from '../../common/security/token-revocation.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RefreshTokenDto } from './dto/refresh-token.dto.js';
@@ -212,6 +216,12 @@ export class AuthService {
     return { code: 'fr', label: 'Français' };
   }
 
+  private getStatelessAuthClient() {
+    return typeof this.supabaseService.createEphemeralClient === 'function'
+      ? this.supabaseService.createEphemeralClient()
+      : this.supabaseService.getClient();
+  }
+
   /**
    * F01 - Inscription d'un nouvel utilisateur (auth/register)
    */
@@ -245,7 +255,12 @@ export class AuthService {
     }
 
     const adminClient = this.supabaseService.getAdminClient();
-    const publicClient = this.supabaseService.getClient();
+    const publicClient = this.getStatelessAuthClient();
+
+    const initialAccountStatus =
+      dto.role === UserRole.BENEFICIAIRE
+        ? AccountStatus.ACTIVE
+        : AccountStatus.PENDING;
 
     let supabaseUid: string;
     let signUpSession: {
@@ -264,10 +279,13 @@ export class AuthService {
           email: dto.email,
           password: dto.password,
           email_confirm: true,
+          app_metadata: {
+            role: dto.role,
+            statutCompte: initialAccountStatus,
+          },
           user_metadata: {
             nom: dto.nom,
             prenom: dto.prenom,
-            role: dto.role,
           },
         });
 
@@ -289,7 +307,7 @@ export class AuthService {
           data: {
             nom: dto.nom,
             prenom: dto.prenom,
-            role: dto.role,
+            account_type: dto.role,
           },
         },
       });
@@ -302,14 +320,24 @@ export class AuthService {
       }
       supabaseUid = signedUp.user.id;
       signUpSession = signedUp.session ?? null;
+
+      if (typeof adminClient?.auth?.admin?.updateUserById === 'function') {
+        try {
+          await adminClient.auth.admin.updateUserById(supabaseUid, {
+            app_metadata: {
+              role: dto.role,
+              statutCompte: initialAccountStatus,
+            },
+          });
+        } catch {
+          // Best-effort synchronisation vers app_metadata
+        }
+      }
     }
 
     // Règle métier : les bénéficiaires sont actifs immédiatement s'ils sont confirmés,
     // les mentors, experts et partenaires sont soumis à validation administrative (statut PENDING)
-    const statutCompte =
-      dto.role === UserRole.BENEFICIAIRE
-        ? AccountStatus.ACTIVE
-        : AccountStatus.PENDING;
+    const statutCompte = initialAccountStatus;
 
     const situationHandicap =
       dto.situationHandicap !== undefined
@@ -470,7 +498,7 @@ export class AuthService {
    * F01 - Connexion (auth/login)
    */
   async login(dto: LoginDto) {
-    const publicClient = this.supabaseService.getClient();
+    const publicClient = this.getStatelessAuthClient();
 
     const { data, error } = await publicClient.auth.signInWithPassword({
       email: dto.email,
@@ -528,7 +556,7 @@ export class AuthService {
    * F01 - Rafraîchissement de jeton de session (auth/refresh)
    */
   async refresh(dto: RefreshTokenDto) {
-    const publicClient = this.supabaseService.getClient();
+    const publicClient = this.getStatelessAuthClient();
 
     const { data, error } = await publicClient.auth.refreshSession({
       refresh_token: dto.refreshToken,
@@ -548,6 +576,16 @@ export class AuthService {
         diagnostic: true,
       },
     });
+
+    if (user?.statutCompte === AccountStatus.SUSPENDED) {
+      revokeAccessToken(data.session.access_token);
+      throw new ForbiddenException('Votre compte a été suspendu par l’administration.');
+    }
+
+    if (user?.statutCompte === AccountStatus.REJECTED) {
+      revokeAccessToken(data.session.access_token);
+      throw new ForbiddenException('Votre candidature a été refusée par l’administration.');
+    }
 
     return {
       message: 'Jeton actualisé avec succès.',
@@ -569,6 +607,7 @@ export class AuthService {
    */
   async logout(accessToken?: string) {
     if (accessToken) {
+      revokeAccessToken(accessToken);
       try {
         const adminClient = this.supabaseService.getAdminClient();
         const { error } = await adminClient.auth.admin.signOut(accessToken);
@@ -591,7 +630,7 @@ export class AuthService {
       dto.redirectTo,
       '/reset-password',
     );
-    const publicClient = this.supabaseService.getClient();
+    const publicClient = this.getStatelessAuthClient();
 
     const { error } = await publicClient.auth.resetPasswordForEmail(dto.email, {
       redirectTo,
@@ -612,7 +651,7 @@ export class AuthService {
    */
   async resetPassword(currentUser: any, dto: ResetPasswordDto) {
     const adminClient = this.supabaseService.getAdminClient();
-    const supabaseUid = currentUser.supabaseUid;
+    const supabaseUid = currentUser?.supabaseUid;
 
     if (!supabaseUid) {
       throw new UnauthorizedException('Utilisateur non authentifié.');
@@ -635,7 +674,7 @@ export class AuthService {
    * F01 - Vérification de code OTP (auth/verify-otp)
    */
   async verifyOtp(dto: VerifyOtpDto) {
-    const publicClient = this.supabaseService.getClient();
+    const publicClient = this.getStatelessAuthClient();
 
     let data: { user: any; session: any };
     let error: { message?: string } | null = null;
@@ -683,6 +722,20 @@ export class AuthService {
         diagnostic: true,
       },
     });
+
+    if (user?.statutCompte === AccountStatus.SUSPENDED) {
+      if (data.session?.access_token) {
+        revokeAccessToken(data.session.access_token);
+      }
+      throw new ForbiddenException('Votre compte a été suspendu par l’administration.');
+    }
+
+    if (user?.statutCompte === AccountStatus.REJECTED) {
+      if (data.session?.access_token) {
+        revokeAccessToken(data.session.access_token);
+      }
+      throw new ForbiddenException('Votre candidature a été refusée par l’administration.');
+    }
 
     if (
       user &&
@@ -738,6 +791,18 @@ export class AuthService {
       throw new BadRequestException(
         'L’acceptation des CGU et le consentement aux données personnelles sont obligatoires.',
       );
+    }
+
+    const adminClient = this.supabaseService.getAdminClient();
+    if (typeof adminClient?.auth?.admin?.getUserById === 'function') {
+      const { data: authRecord, error: authLookupErr } =
+        await adminClient.auth.admin.getUserById(supabaseUid);
+      if (authLookupErr || !authRecord?.user) {
+        revokeAllUserTokensNow(supabaseUid);
+        throw new UnauthorizedException(
+          'Compte d’authentification introuvable ou supprimé.',
+        );
+      }
     }
 
     const existingUser = await this.prisma.user.findFirst({

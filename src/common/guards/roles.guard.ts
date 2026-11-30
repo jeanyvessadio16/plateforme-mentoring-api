@@ -36,8 +36,17 @@ export class RolesGuard implements CanActivate {
       throw new ForbiddenException('Accès refusé : rôle utilisateur non défini.');
     }
 
-    // L'administrateur a accès à l'ensemble des fonctionnalités
+    // L'administrateur actif a accès à l'ensemble des fonctionnalités
     if (user.role === UserRole.ADMIN) {
+      if (
+        mustBeActive &&
+        user.statutCompte !== undefined &&
+        user.statutCompte !== AccountStatus.ACTIVE
+      ) {
+        throw new ForbiddenException(
+          'Accès refusé : votre compte administrateur n’est pas actif.',
+        );
+      }
       return true;
     }
 

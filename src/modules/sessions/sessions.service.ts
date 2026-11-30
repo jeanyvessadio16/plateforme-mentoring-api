@@ -10,6 +10,7 @@ import {
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../../core/database/prisma.service.js';
+import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { GoogleCalendarService } from '../google-calendar/google-calendar.service.js';
 import {
   AccountStatus,
@@ -28,6 +29,7 @@ import type { CreateSlotDto } from './dto/create-slot.dto.js';
 import type { UpdateSlotDto } from './dto/update-slot.dto.js';
 import type { BookSessionDto } from './dto/book-session.dto.js';
 import type { RescheduleSessionDto } from './dto/reschedule-session.dto.js';
+import type { UpdateSessionVisualDto } from './dto/update-session-visual.dto.js';
 import type { CompleteSessionDto } from './dto/complete-session.dto.js';
 import type { SessionFeedbackDto } from './dto/session-feedback.dto.js';
 import type { ListSessionsDto } from './dto/list-sessions.dto.js';
@@ -40,6 +42,7 @@ export class SessionsService {
     private readonly prisma: PrismaService,
     private readonly eventEmitter: EventEmitter2,
     @Optional() private readonly googleCalendarService?: GoogleCalendarService,
+    @Optional() private readonly supabaseService?: SupabaseService,
   ) {}
 
   private emitNotification(payload: CreateNotificationEvent): void {
@@ -255,7 +258,15 @@ export class SessionsService {
       (userRole === UserRole.MENTOR || userRole === UserRole.EXPERT) &&
       dto.menteeId
     ) {
-      mentorId = dto.mentorId ? await this.resolveMentorUserId(dto.mentorId) : userId;
+      if (dto.mentorId) {
+        const requestedMentorId = await this.resolveMentorUserId(dto.mentorId);
+        if (requestedMentorId !== userId) {
+          throw new ForbiddenException(
+            'Vous ne pouvez pas créer une session au nom d’un autre mentor ou expert.',
+          );
+        }
+      }
+      mentorId = userId;
       menteeId = dto.menteeId;
     } else if (dto.mentorId) {
       mentorId = await this.resolveMentorUserId(dto.mentorId);
@@ -274,8 +285,9 @@ export class SessionsService {
       );
     }
 
-    // Règle métier (F07 / F09) : un bénéficiaire ne peut réserver une session
-    // que si le mentor ou l'expert a accepté sa demande de mentorat
+    // Règle métier & sécurité (F07 / F09) : une session ne peut être réservée
+    // entre deux utilisateurs (hors intervention ADMIN) que s'il existe une demande
+    // de mentorat acceptée ou un parcours actif entre eux.
     if (!resolvedProgramId) {
       const [activeProgram, acceptedRequest] = await Promise.all([
         this.prisma.mentorshipProgram.findFirst({
@@ -308,13 +320,12 @@ export class SessionsService {
       );
 
       if (
-        userId === menteeId &&
         userRole !== UserRole.ADMIN &&
         !activeProgram &&
         !hasValidAcceptedRequest
       ) {
         throw new ForbiddenException(
-          'Vous devez disposer d’une demande de mentorat acceptée par ce mentor ou expert avant de réserver une session.',
+          'Une demande de mentorat acceptée ou un parcours actif entre le mentor et le bénéficiaire est requis pour planifier une session.',
         );
       }
 
@@ -390,6 +401,14 @@ export class SessionsService {
 
     await this.assertNoMentorOverlap(mentorId, dateDebut, dateFin);
 
+    let resolvedImageUrl: string | null = dto.imageUrl?.trim() || null;
+    if (dto.imageBase64?.trim() && this.supabaseService) {
+      resolvedImageUrl = await this.supabaseService.uploadValidatedPublicImage(
+        dto.imageBase64,
+        `sessions/${mentorId}`,
+      );
+    }
+
     const session = await this.prisma.$transaction(async (tx) => {
       const created = await tx.mentorshipSession.create({
         data: {
@@ -400,6 +419,7 @@ export class SessionsService {
           titre: dto.titre,
           dateDebut,
           dateFin,
+          imageUrl: resolvedImageUrl,
           meetingUrl: dto.meetingUrl ?? null,
           notes: dto.notes ?? null,
           status: SessionStatus.SCHEDULED,
@@ -472,7 +492,13 @@ export class SessionsService {
       data: { sessionId: session.id },
     });
 
-    return finalSession;
+    const { email: _mentorEmail, ...safeMentor } = finalSession.mentor;
+    const { email: _menteeEmail, ...safeMentee } = finalSession.mentee;
+    return {
+      ...finalSession,
+      mentor: safeMentor,
+      mentee: safeMentee,
+    };
   }
 
   async listSessions(userId: string, query: ListSessionsDto) {
@@ -574,16 +600,39 @@ export class SessionsService {
     this.assertValidDateRange(dateDebut, dateFin);
     await this.assertNoMentorOverlap(session.mentorId, dateDebut, dateFin, sessionId);
 
+    let nextImageUrl: string | null | undefined = undefined;
+    if (dto.imageBase64?.trim() && this.supabaseService) {
+      nextImageUrl = await this.supabaseService.uploadValidatedPublicImage(
+        dto.imageBase64,
+        `sessions/${session.mentorId}`,
+      );
+    } else if (dto.imageUrl !== undefined) {
+      nextImageUrl = dto.imageUrl?.trim() || null;
+    }
+
     const updated = await this.prisma.mentorshipSession.update({
       where: { id: sessionId },
       data: {
         dateDebut,
         dateFin,
         status: SessionStatus.RESCHEDULED,
+        ...(nextImageUrl !== undefined ? { imageUrl: nextImageUrl } : {}),
         ...(dto.meetingUrl !== undefined ? { meetingUrl: dto.meetingUrl } : {}),
         ...(dto.notes !== undefined ? { notes: dto.notes } : {}),
       },
     });
+
+    if (
+      nextImageUrl !== undefined &&
+      session.imageUrl &&
+      session.imageUrl !== nextImageUrl &&
+      this.supabaseService
+    ) {
+      await this.supabaseService.removeOwnedPublicImageBestEffort(
+        session.imageUrl,
+        `sessions/${session.mentorId}`,
+      );
+    }
 
     if (
       this.googleCalendarService &&
@@ -619,6 +668,9 @@ export class SessionsService {
 
     if (session.status === SessionStatus.COMPLETED) {
       throw new BadRequestException('Une session déjà terminée ne peut pas être annulée.');
+    }
+    if (session.status === SessionStatus.CANCELLED) {
+      throw new BadRequestException('Cette session est déjà annulée.');
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -688,6 +740,59 @@ export class SessionsService {
         ...(dto.notes !== undefined ? { notes: dto.notes } : {}),
       },
     });
+  }
+
+  async updateSessionVisual(
+    userId: string,
+    userRole: UserRole,
+    sessionId: string,
+    dto: UpdateSessionVisualDto,
+  ) {
+    const session = await this.getAuthorizedSession(userId, userRole, sessionId);
+
+    if (session.mentorId !== userId && userRole !== UserRole.ADMIN) {
+      throw new ForbiddenException(
+        'Seul le mentor ou expert animant la session peut modifier ou supprimer son visuel.',
+      );
+    }
+
+    let nextImageUrl: string | null = null;
+    if (dto.imageBase64?.trim()) {
+      if (!this.supabaseService) {
+        throw new BadRequestException(
+          'Le service de stockage des images est indisponible.',
+        );
+      }
+      nextImageUrl = await this.supabaseService.uploadValidatedPublicImage(
+        dto.imageBase64,
+        `sessions/${session.mentorId}`,
+      );
+    } else if (dto.imageUrl !== undefined) {
+      nextImageUrl = dto.imageUrl?.trim() || null;
+    }
+
+    const updated = await this.prisma.mentorshipSession.update({
+      where: { id: sessionId },
+      data: { imageUrl: nextImageUrl },
+      include: {
+        mentor: { select: { id: true, nom: true, prenom: true } },
+        mentee: { select: { id: true, nom: true, prenom: true } },
+        program: { select: { id: true, titre: true } },
+      },
+    });
+
+    if (
+      session.imageUrl &&
+      session.imageUrl !== nextImageUrl &&
+      this.supabaseService
+    ) {
+      await this.supabaseService.removeOwnedPublicImageBestEffort(
+        session.imageUrl,
+        `sessions/${session.mentorId}`,
+      );
+    }
+
+    return updated;
   }
 
   async syncSessionToCalendar(
@@ -771,6 +876,15 @@ export class SessionsService {
     }
 
     if (
+      session.status !== SessionStatus.COMPLETED &&
+      userRole !== UserRole.ADMIN
+    ) {
+      throw new BadRequestException(
+        'Le retour d’expérience et la note ne peuvent être soumis qu’après clôture de la session.',
+      );
+    }
+
+    if (
       dto.rating !== undefined &&
       userId !== session.menteeId &&
       userRole !== UserRole.ADMIN
@@ -810,6 +924,8 @@ export class SessionsService {
       where: {
         status: { in: [SessionStatus.SCHEDULED, SessionStatus.RESCHEDULED] },
         dateDebut: { gte: now, lte: in24Hours },
+        mentor: { statutCompte: AccountStatus.ACTIVE },
+        mentee: { statutCompte: AccountStatus.ACTIVE },
       },
       include: {
         mentor: { select: { id: true, nom: true, prenom: true } },

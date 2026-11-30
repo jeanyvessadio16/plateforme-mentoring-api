@@ -9,7 +9,9 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service.js';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import { revokeAllUserTokensNow } from '../../common/security/token-revocation.js';
 import { GoogleCalendarService } from '../google-calendar/google-calendar.service.js';
+import { AccountStatus } from '../../generated/prisma/client.js';
 import { UpdateUserProfileDto } from './dto/update-user-profile.dto.js';
 
 const PROFILE_AVATAR_BUCKET = 'plateforme-images';
@@ -297,7 +299,11 @@ export class UsersService {
       },
     });
 
-    if (!user || !user.profile) {
+    if (
+      !user ||
+      !user.profile ||
+      (user.statutCompte && user.statutCompte !== AccountStatus.ACTIVE)
+    ) {
       throw new NotFoundException('Profil introuvable.');
     }
 
@@ -381,6 +387,22 @@ export class UsersService {
     set.add(ref.path);
   }
 
+  private addOwnedBucketPath(
+    bucketMap: Map<string, Set<string>>,
+    ref: { bucket: string; path: string } | null,
+    expectedBucket: string,
+    allowedPrefix: string,
+  ): void {
+    if (!ref || ref.bucket !== expectedBucket) {
+      return;
+    }
+    const normalizedPrefix = allowedPrefix.replace(/^\/+|\/+$/g, '') + '/';
+    if (!ref.path.startsWith(normalizedPrefix)) {
+      return;
+    }
+    this.addBucketPath(bucketMap, ref);
+  }
+
   /**
    * Suppression de compte, documents stockés (avatar, CV, pièces jointes, ressources)
    * et données personnelles en cascade (Droit à l'oubli RGPD)
@@ -414,6 +436,15 @@ export class UsersService {
         programsAsMentee: {
           select: { resources: { select: { url: true } } },
         },
+        sessionsAsMentor: {
+          select: { imageUrl: true },
+        },
+        sessionsAsMentee: {
+          select: { imageUrl: true },
+        },
+        masterclassesCreated: {
+          select: { imageUrl: true },
+        },
         googleCalendarAccount: {
           select: { id: true },
         },
@@ -426,18 +457,31 @@ export class UsersService {
 
     const bucketPaths = new Map<string, Set<string>>();
 
-    // 1. Collecter les références explicites en base (photo de profil, CV, pièces jointes, ressources hébergées)
-    this.addBucketPath(
+    // 1. Collecter uniquement les fichiers appartenant strictement à l'utilisateur supprimé
+    // (protection contre la suppression arbitraire de fichiers tiers via URL injectée)
+    this.addOwnedBucketPath(
       bucketPaths,
       this.extractSupabaseStorageRef(user.profile?.photoUrl, PROFILE_AVATAR_BUCKET),
+      PROFILE_AVATAR_BUCKET,
+      `avatars/${userId}`,
     );
-    this.addBucketPath(
+    this.addOwnedBucketPath(
       bucketPaths,
-      this.extractSupabaseStorageRef(user.mentorProfile?.photoUrl, PROFILE_AVATAR_BUCKET),
+      this.extractSupabaseStorageRef(
+        user.mentorProfile?.photoUrl,
+        PROFILE_AVATAR_BUCKET,
+      ),
+      PROFILE_AVATAR_BUCKET,
+      `avatars/${userId}`,
     );
-    this.addBucketPath(
+    this.addOwnedBucketPath(
       bucketPaths,
-      this.extractSupabaseStorageRef(user.mentorProfile?.cvUrl, PRIVATE_DOCUMENTS_BUCKET),
+      this.extractSupabaseStorageRef(
+        user.mentorProfile?.cvUrl,
+        PRIVATE_DOCUMENTS_BUCKET,
+      ),
+      PRIVATE_DOCUMENTS_BUCKET,
+      `cvs/${userId}`,
     );
 
     const conversationIds = new Set<string>();
@@ -445,9 +489,11 @@ export class UsersService {
       conversationIds.add(conv.id);
       for (const msg of conv.messages) {
         for (const att of msg.attachments) {
-          this.addBucketPath(
+          this.addOwnedBucketPath(
             bucketPaths,
             this.extractSupabaseStorageRef(att.fileUrl, PRIVATE_DOCUMENTS_BUCKET),
+            PRIVATE_DOCUMENTS_BUCKET,
+            `messages/${conv.id}`,
           );
         }
       }
@@ -455,20 +501,55 @@ export class UsersService {
 
     for (const msg of user.messagesSent) {
       for (const att of msg.attachments) {
-        this.addBucketPath(
+        const ref = this.extractSupabaseStorageRef(
+          att.fileUrl,
+          PRIVATE_DOCUMENTS_BUCKET,
+        );
+        if (ref && ref.bucket === PRIVATE_DOCUMENTS_BUCKET) {
+          const matchConv = ref.path.match(/^messages\/([^/]+)\//);
+          if (matchConv && conversationIds.has(matchConv[1])) {
+            this.addBucketPath(bucketPaths, ref);
+          }
+        }
+      }
+    }
+
+    // Ne purger que les ressources pédagogiques des programmes dont l'utilisateur est le MENTOR
+    // (et jamais les ressources partagées côté mentee ni des chemins hors `resources/`)
+    for (const prog of user.programsAsMentor ?? []) {
+      for (const res of prog.resources) {
+        this.addOwnedBucketPath(
           bucketPaths,
-          this.extractSupabaseStorageRef(att.fileUrl, PRIVATE_DOCUMENTS_BUCKET),
+          this.extractSupabaseStorageRef(res.url),
+          PRIVATE_DOCUMENTS_BUCKET,
+          'resources',
         );
       }
     }
 
-    for (const prog of [...user.programsAsMentor, ...user.programsAsMentee]) {
-      for (const res of prog.resources) {
-        this.addBucketPath(bucketPaths, this.extractSupabaseStorageRef(res.url));
-      }
+    // Ne purger que les visuels des sessions animées en tant que mentor
+    for (const sess of user.sessionsAsMentor ?? []) {
+      this.addOwnedBucketPath(
+        bucketPaths,
+        this.extractSupabaseStorageRef(sess.imageUrl, PROFILE_AVATAR_BUCKET),
+        PROFILE_AVATAR_BUCKET,
+        `sessions/${userId}`,
+      );
     }
 
-    // 2. Révoquer la connexion Google Agenda le cas échéant puis supprimer l'identité dans Supabase Auth
+    for (const mc of user.masterclassesCreated ?? []) {
+      this.addOwnedBucketPath(
+        bucketPaths,
+        this.extractSupabaseStorageRef(mc.imageUrl, PROFILE_AVATAR_BUCKET),
+        PROFILE_AVATAR_BUCKET,
+        `masterclasses/${userId}`,
+      );
+    }
+
+    // 2. Révoquer immédiatement les jetons JWT, Google Agenda puis supprimer l'identité Supabase Auth
+    if (user.supabaseUid) {
+      revokeAllUserTokensNow(user.supabaseUid);
+    }
     if (user.googleCalendarAccount && this.googleCalendarService) {
       await this.googleCalendarService.disconnect(userId).catch(() => null);
     }
@@ -496,9 +577,20 @@ export class UsersService {
       where: { id: userId },
     });
 
-    // 4. Lister également les dossiers dédiés dans Supabase Storage (avatars, CV, conversations) pour purger tout fichier résiduel
-    const [avatarFolderPaths, cvFolderPaths, ...convFolderLists] = await Promise.all([
+    // 4. Lister également les dossiers dédiés dans Supabase Storage (avatars, CV, visuels sessions/masterclasses, conversations) pour purger tout fichier résiduel
+    const [
+      avatarFolderPaths,
+      sessionVisualPaths,
+      masterclassVisualPaths,
+      cvFolderPaths,
+      ...convFolderLists
+    ] = await Promise.all([
       this.supabaseService.listFolderPaths(PROFILE_AVATAR_BUCKET, `avatars/${userId}`),
+      this.supabaseService.listFolderPaths(PROFILE_AVATAR_BUCKET, `sessions/${userId}`),
+      this.supabaseService.listFolderPaths(
+        PROFILE_AVATAR_BUCKET,
+        `masterclasses/${userId}`,
+      ),
       this.supabaseService.listFolderPaths(PRIVATE_DOCUMENTS_BUCKET, `cvs/${userId}`),
       ...Array.from(conversationIds).map((convId) =>
         this.supabaseService.listFolderPaths(
@@ -508,7 +600,11 @@ export class UsersService {
       ),
     ]);
 
-    for (const p of avatarFolderPaths) {
+    for (const p of [
+      ...avatarFolderPaths,
+      ...sessionVisualPaths,
+      ...masterclassVisualPaths,
+    ]) {
       this.addBucketPath(bucketPaths, { bucket: PROFILE_AVATAR_BUCKET, path: p });
     }
     for (const p of cvFolderPaths) {

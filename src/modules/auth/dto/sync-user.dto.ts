@@ -1,4 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
 import {
   IsBoolean,
   IsEnum,
@@ -8,8 +9,10 @@ import {
   IsOptional,
   IsString,
   Max,
+  MaxLength,
   Min,
 } from 'class-validator';
+import { ToBoolean } from '../../../common/decorators/to-boolean.decorator.js';
 import { MilieuResidence, Sexe, UserRole } from '../../../generated/prisma/client.js';
 
 const PUBLIC_REGISTER_ROLES = [
@@ -22,15 +25,18 @@ const PUBLIC_REGISTER_ROLES = [
 export class SyncUserDto {
   @ApiProperty({ description: 'Nom de famille de l’utilisateur', example: 'Diop' })
   @IsString()
+  @MaxLength(100)
   @IsNotEmpty()
   nom: string;
 
   @ApiProperty({ description: 'Prénom de l’utilisateur', example: 'Fatou' })
   @IsString()
+  @MaxLength(100)
   @IsNotEmpty()
   prenom: string;
 
   @ApiPropertyOptional({ description: 'Âge de l’utilisateur', example: 24 })
+  @Type(() => Number)
   @IsInt()
   @Min(14)
   @Max(120)
@@ -60,6 +66,7 @@ export class SyncUserDto {
     default: false,
     example: false,
   })
+  @ToBoolean()
   @IsBoolean()
   @IsOptional()
   situationHandicap?: boolean;
@@ -68,17 +75,20 @@ export class SyncUserDto {
     description: 'Alias pour situationHandicap (SDH)',
     example: false,
   })
+  @ToBoolean()
   @IsBoolean()
   @IsOptional()
   sdh?: boolean;
 
   @ApiPropertyOptional({ description: 'Numéro de téléphone', example: '+221770000000' })
   @IsString()
+  @MaxLength(40)
   @IsOptional()
   telephone?: string;
 
   @ApiProperty({ description: 'Pays de résidence', example: 'Sénégal' })
   @IsString()
+  @MaxLength(100)
   @IsNotEmpty()
   pays: string;
 
@@ -94,10 +104,12 @@ export class SyncUserDto {
 
   @ApiPropertyOptional({ description: 'Langue de préférence', default: 'fr', example: 'fr' })
   @IsString()
+  @MaxLength(30)
   @IsOptional()
   langue?: string;
 
   @ApiProperty({ description: 'Acceptation des Conditions Générales d’Utilisation', example: true })
+  @ToBoolean()
   @IsBoolean()
   consentCgu: boolean;
 
@@ -105,6 +117,7 @@ export class SyncUserDto {
     description: 'Consentement pour le traitement des données personnelles (RGPD)',
     example: true,
   })
+  @ToBoolean()
   @IsBoolean()
   consentData: boolean;
 }

@@ -2,15 +2,75 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import type { NextFunction, Request, Response } from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module.js';
 
+const UPLOAD_ROUTE_PREFIXES = [
+  '/api/v1/auth/register',
+  '/api/v1/users/me/avatar',
+  '/api/v1/sessions',
+  '/api/v1/masterclasses',
+  '/api/v1/conversations',
+];
+const DEFAULT_MAX_BODY_BYTES = 256 * 1024; // 256 Ko
+
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    bodyParser: false,
+  });
 
-  // Augmenter la limite JSON pour les téléversements encapsulés en base64 (avatars, CV)
+  // Prise en compte sécurisée du premier reverse-proxy (Render, Railway, Nginx, Cloudflare)
+  app.set('trust proxy', 1);
+
+  // Restreindre les payloads volumineux (jusqu'à 10 Mo) aux seules routes d'upload Base64 ;
+  // bloquer au-delà de 256 Ko (en-tête Content-Length et flux entrant) sur toutes les autres routes.
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const path = req.originalUrl?.split('?')[0] || req.url || '';
+    const isUploadRoute = UPLOAD_ROUTE_PREFIXES.some(
+      (prefix) => path === prefix || path.startsWith(`${prefix}/`),
+    );
+    if (isUploadRoute) {
+      next();
+      return;
+    }
+
+    const declaredLength = Number(req.headers['content-length']);
+    if (Number.isFinite(declaredLength) && declaredLength > DEFAULT_MAX_BODY_BYTES) {
+      res.status(413).json({
+        statusCode: 413,
+        error: 'Payload Too Large',
+        message: 'La taille de la requête dépasse la limite autorisée (256 Ko).',
+      });
+      return;
+    }
+
+    let receivedBytes = 0;
+    let aborted = false;
+    req.on('data', (chunk: Buffer) => {
+      if (aborted) {
+        return;
+      }
+      receivedBytes += chunk.length;
+      if (receivedBytes > DEFAULT_MAX_BODY_BYTES) {
+        aborted = true;
+        if (!res.headersSent) {
+          res.status(413).json({
+            statusCode: 413,
+            error: 'Payload Too Large',
+            message: 'La taille de la requête dépasse la limite autorisée (256 Ko).',
+          });
+        }
+        req.destroy();
+      }
+    });
+
+    next();
+  });
+
   app.useBodyParser('json', { limit: '10mb' });
+  app.useBodyParser('urlencoded', { extended: true, limit: '256kb' });
 
   // 1. Sécurité des en-têtes HTTP (Helmet)
   app.use(
@@ -52,13 +112,15 @@ async function bootstrap() {
   });
 
   // 4. Pipe de validation global pour les DTOs
+  // SÉCURITÉ : enableImplicitConversion est désactivé pour éviter que la chaîne "false"
+  // ne soit évaluée à `true` via Boolean("false") avant les validateurs.
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
       forbidNonWhitelisted: true,
       transform: true,
       transformOptions: {
-        enableImplicitConversion: true,
+        enableImplicitConversion: false,
       },
     }),
   );
@@ -95,20 +157,29 @@ async function bootstrap() {
     .addTag('Administration', 'F16 & F17 - Modération, KPIs et exportations de données')
     .build();
 
-  const document = SwaggerModule.createDocument(app, swaggerConfig);
-  SwaggerModule.setup('api/docs', app, document, {
-    customSiteTitle: 'Documentation API — Mentoring Platform',
-    swaggerOptions: {
-      persistAuthorization: true,
-    },
-  });
+  const enableSwagger =
+    process.env.NODE_ENV !== 'production' ||
+    process.env.ENABLE_SWAGGER === 'true';
+  if (enableSwagger) {
+    const document = SwaggerModule.createDocument(app, swaggerConfig);
+    SwaggerModule.setup('api/docs', app, document, {
+      customSiteTitle: 'Documentation API — Mentoring Platform',
+      swaggerOptions: {
+        persistAuthorization: true,
+      },
+    });
+  }
 
   // 6. Démarrage de l'écoute HTTP
   const port = Number(process.env.PORT) || 3001;
   await app.listen(port, '0.0.0.0');
 
   logger.log(`🚀 Serveur actif sur : http://localhost:${port}`);
-  logger.log(`📚 Documentation Swagger accessible sur : http://localhost:${port}/api/docs`);
+  if (enableSwagger) {
+    logger.log(
+      `📚 Documentation Swagger accessible sur : http://localhost:${port}/api/docs`,
+    );
+  }
 }
 
 await bootstrap();

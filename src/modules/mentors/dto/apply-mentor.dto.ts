@@ -1,5 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   IsArray,
   IsEnum,
   IsInt,
@@ -7,6 +9,8 @@ import {
   IsOptional,
   IsString,
   IsUrl,
+  Max,
+  MaxLength,
   Min,
 } from 'class-validator';
 import { MentorshipType } from '../../../generated/prisma/client.js';
@@ -14,17 +18,21 @@ import { MentorshipType } from '../../../generated/prisma/client.js';
 export class ApplyMentorDto {
   @ApiProperty({ description: 'Fonction ou poste actuel', example: 'Directrice Financière' })
   @IsString()
+  @MaxLength(150)
   @IsNotEmpty()
   fonction: string;
 
   @ApiProperty({ description: 'Entreprise ou organisation', example: 'Sonatel' })
   @IsString()
+  @MaxLength(150)
   @IsNotEmpty()
   organisation: string;
 
   @ApiProperty({ description: 'Années d’expérience professionnelle', example: 8 })
+  @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(80)
   anneesExperience: number;
 
   @ApiProperty({
@@ -33,7 +41,9 @@ export class ApplyMentorDto {
     example: ['Finance', 'Levée de fonds', 'Comptabilité'],
   })
   @IsArray()
+  @ArrayMaxSize(30)
   @IsString({ each: true })
+  @MaxLength(100, { each: true })
   expertises: string[];
 
   @ApiProperty({
@@ -42,7 +52,9 @@ export class ApplyMentorDto {
     example: ['Fintech', 'Agribusiness'],
   })
   @IsArray()
+  @ArrayMaxSize(30)
   @IsString({ each: true })
+  @MaxLength(100, { each: true })
   secteurs: string[];
 
   @ApiProperty({
@@ -51,7 +63,9 @@ export class ApplyMentorDto {
     example: ['Français', 'Wolof', 'Anglais'],
   })
   @IsArray()
+  @ArrayMaxSize(20)
   @IsString({ each: true })
+  @MaxLength(50, { each: true })
   langues: string[];
 
   @ApiProperty({
@@ -60,7 +74,9 @@ export class ApplyMentorDto {
     example: ['Femmes entrepreneures', 'Jeunes diplômés'],
   })
   @IsArray()
+  @ArrayMaxSize(20)
   @IsString({ each: true })
+  @MaxLength(100, { each: true })
   publicsAccompagnes: string[];
 
   @ApiProperty({

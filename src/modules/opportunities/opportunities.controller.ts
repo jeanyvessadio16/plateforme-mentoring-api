@@ -58,7 +58,7 @@ export class OpportunitiesController {
   @Get(':id')
   @ApiOperation({ summary: 'F12 - Consulter le détail d’une opportunité' })
   async findById(@Param('id') id: string) {
-    return this.opportunitiesService.findById(id);
+    return this.opportunitiesService.findPublicById(id);
   }
 
   @Post(':id/favorite')

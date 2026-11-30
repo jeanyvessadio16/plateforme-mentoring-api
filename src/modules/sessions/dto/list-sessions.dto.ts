@@ -1,6 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform, Type } from 'class-transformer';
+import { Type } from 'class-transformer';
 import { IsBoolean, IsEnum, IsInt, IsOptional, Max, Min } from 'class-validator';
+import { ToBoolean } from '../../../common/decorators/to-boolean.decorator.js';
 import { SessionStatus } from '../../../generated/prisma/client.js';
 
 export class ListSessionsDto {
@@ -10,7 +11,7 @@ export class ListSessionsDto {
   status?: SessionStatus;
 
   @ApiPropertyOptional({ description: 'Uniquement les sessions à venir' })
-  @Transform(({ value }) => value === true || value === 'true')
+  @ToBoolean()
   @IsBoolean()
   @IsOptional()
   upcomingOnly?: boolean;

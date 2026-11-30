@@ -66,12 +66,15 @@ export class MailService {
   }
 
   async sendEmail(params: SendEmailParams): Promise<SendEmailResult> {
+    const safeTo = params.to.replace(/[\r\n]+/g, '').trim();
+    const safeSubject = params.subject.replace(/[\r\n]+/g, ' ').trim();
+
     if (this.resendClient) {
       try {
         const { error } = await this.resendClient.emails.send({
           from: this.fromAddress,
-          to: [params.to],
-          subject: params.subject,
+          to: [safeTo],
+          subject: safeSubject,
           html: params.html,
           text: params.text,
         });
@@ -97,8 +100,8 @@ export class MailService {
       try {
         await this.smtpTransporter.sendMail({
           from: this.fromAddress,
-          to: params.to,
-          subject: params.subject,
+          to: safeTo,
+          subject: safeSubject,
           html: params.html,
           text: params.text,
         });

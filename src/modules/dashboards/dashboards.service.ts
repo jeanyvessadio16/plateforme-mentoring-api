@@ -134,17 +134,8 @@ export class DashboardsService {
       this.prisma.mentorshipSession.findMany({
         where: {
           menteeId: userId,
-          OR: [
-            { status: SessionStatus.SCHEDULED },
-            {
-              status: SessionStatus.RESCHEDULED,
-              dateDebut: { gte: now },
-            },
-            {
-              dateDebut: { gte: now },
-              status: { not: SessionStatus.CANCELLED },
-            },
-          ],
+          status: { in: [SessionStatus.SCHEDULED, SessionStatus.RESCHEDULED] },
+          dateDebut: { gte: now },
         },
         include: {
           mentor: { select: { id: true, nom: true, prenom: true } },
@@ -201,6 +192,7 @@ export class DashboardsService {
           categorie: true,
           dateSession: true,
           duree: true,
+          imageUrl: true,
           statut: true,
           maxParticipants: true,
         },
@@ -337,7 +329,18 @@ export class DashboardsService {
       }),
     ]);
 
-    const pendingRequests = requests.filter((r) => r.status === RequestStatus.PENDING);
+    const sanitizedRequests = requests.map((r) => ({
+      ...r,
+      mentee: r.mentee
+        ? {
+            ...r.mentee,
+            email: r.status === RequestStatus.ACCEPTED ? r.mentee.email : undefined,
+          }
+        : r.mentee,
+    }));
+    const pendingRequests = sanitizedRequests.filter(
+      (r) => r.status === RequestStatus.PENDING,
+    );
     const upcomingSessions = sessions.filter(
       (s) =>
         (s.status === SessionStatus.SCHEDULED ||
@@ -359,9 +362,9 @@ export class DashboardsService {
         photoUrl: user.profile?.photoUrl ?? null,
       },
       mentorProfile: user.mentorProfile,
-      requests,
+      requests: sanitizedRequests,
       pendingRequests,
-      totalRequestsCount: requests.length,
+      totalRequestsCount: sanitizedRequests.length,
       activePrograms,
       sessions,
       upcomingSessions,
@@ -448,6 +451,53 @@ export class DashboardsService {
 
     if (!user) {
       throw new NotFoundException('Utilisateur introuvable.');
+    }
+
+    // SÉCURITÉ : un compte PARTENAIRE non encore validé (PENDING) ne doit pas
+    // accéder aux statistiques démographiques et KPIs sensibles de la plateforme.
+    if (
+      user.role !== UserRole.ADMIN &&
+      user.statutCompte !== AccountStatus.ACTIVE
+    ) {
+      return {
+        user: {
+          id: user.id,
+          nom: user.nom,
+          prenom: user.prenom,
+          email: user.email,
+          role: user.role,
+          statutCompte: user.statutCompte,
+          photoUrl: user.profile?.photoUrl ?? null,
+        },
+        opportunitiesSummary: { active: 0, expired: 0 },
+        recentOpportunities: [],
+        opportunities: [],
+        platformImpact: {
+          totalBeneficiaries: 0,
+          activeMentors: 0,
+          activePrograms: 0,
+          completedPrograms: 0,
+          completedSessions: 0,
+        },
+        aggregatedStats: {
+          totalUsers: 0,
+          totalBeneficiaries: 0,
+          totalMentors: 0,
+          totalPartners: 0,
+          pendingValidations: 0,
+          activePrograms: 0,
+          completedSessions: 0,
+          satisfactionRate: 0,
+          demographics: {
+            femalePercentage: 0,
+            malePercentage: 0,
+            ruralPercentage: 0,
+            urbanPercentage: 0,
+            sdhPercentage: 0,
+            averageAge: 0,
+          },
+        },
+      };
     }
 
     const [

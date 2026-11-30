@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
+import { ThrottlerModule } from '@nestjs/throttler';
 import { ScheduleModule } from '@nestjs/schedule';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { APP_GUARD, APP_FILTER, APP_INTERCEPTOR } from '@nestjs/core';
@@ -10,6 +10,7 @@ import { AppService } from './app.service.js';
 import { PrismaModule } from './core/database/prisma.module.js';
 import { SupabaseModule } from './core/supabase/supabase.module.js';
 import { MailModule } from './core/mail/mail.module.js';
+import { AppThrottlerGuard } from './common/guards/app-throttler.guard.js';
 import { SupabaseAuthGuard } from './common/guards/supabase-auth.guard.js';
 import { RolesGuard } from './common/guards/roles.guard.js';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter.js';
@@ -80,7 +81,7 @@ import { AdminModule } from './modules/admin/admin.module.js';
     // Guards d'accès globaux
     {
       provide: APP_GUARD,
-      useClass: ThrottlerGuard,
+      useClass: AppThrottlerGuard,
     },
     {
       provide: APP_GUARD,

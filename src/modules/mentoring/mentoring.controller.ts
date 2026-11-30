@@ -15,6 +15,8 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
+import { RequireActiveAccount } from '../../common/decorators/require-active-account.decorator.js';
+import { Roles } from '../../common/decorators/roles.decorator.js';
 import { UserRole } from '../../generated/prisma/client.js';
 import { MentoringService } from './mentoring.service.js';
 import { CreateMentorshipRequestDto } from './dto/create-mentorship-request.dto.js';
@@ -34,6 +36,8 @@ import { CreateResourceDto } from './dto/create-resource.dto.js';
 export class MentoringController {
   constructor(private readonly mentoringService: MentoringService) {}
 
+  @Roles(UserRole.BENEFICIAIRE, UserRole.ADMIN)
+  @RequireActiveAccount()
   @Post('requests')
   @ApiOperation({ summary: 'F07 - Envoyer une demande de mentoring à un mentor actif' })
   @ApiResponse({ status: 201, description: 'Demande de mentoring créée.' })
@@ -63,6 +67,7 @@ export class MentoringController {
     return this.mentoringService.getRequestById(userId, userRole, requestId);
   }
 
+  @RequireActiveAccount()
   @Patch('requests/:id/respond')
   @ApiOperation({ summary: 'F07 - Accepter, refuser ou demander des précisions sur une demande' })
   async respondToRequest(
@@ -74,6 +79,7 @@ export class MentoringController {
     return this.mentoringService.respondToRequest(userId, userRole, requestId, dto);
   }
 
+  @RequireActiveAccount()
   @Patch('requests/:id/cancel')
   @ApiOperation({ summary: 'F07 - Annuler une demande de mentoring en attente' })
   async cancelRequest(
@@ -103,6 +109,7 @@ export class MentoringController {
     return this.mentoringService.getProgramById(userId, userRole, programId);
   }
 
+  @RequireActiveAccount()
   @Patch('programs/:id')
   @ApiOperation({ summary: 'F08 - Mettre à jour les informations ou le statut d’un parcours' })
   async updateProgram(
@@ -114,6 +121,7 @@ export class MentoringController {
     return this.mentoringService.updateProgram(userId, userRole, programId, dto);
   }
 
+  @RequireActiveAccount()
   @Post('programs/:id/goals')
   @ApiOperation({ summary: 'F08 - Ajouter un objectif au parcours' })
   async addGoal(
@@ -125,6 +133,7 @@ export class MentoringController {
     return this.mentoringService.addGoal(userId, userRole, programId, dto);
   }
 
+  @RequireActiveAccount()
   @Patch('programs/:id/goals/:goalId')
   @ApiOperation({ summary: 'F08 - Modifier ou valider un objectif du parcours' })
   async updateGoal(
@@ -137,6 +146,7 @@ export class MentoringController {
     return this.mentoringService.updateGoal(userId, userRole, programId, goalId, dto);
   }
 
+  @RequireActiveAccount()
   @Delete('programs/:id/goals/:goalId')
   @ApiOperation({ summary: 'F08 - Supprimer un objectif du parcours' })
   async deleteGoal(
@@ -148,6 +158,7 @@ export class MentoringController {
     return this.mentoringService.deleteGoal(userId, userRole, programId, goalId);
   }
 
+  @RequireActiveAccount()
   @Post('programs/:id/tasks')
   @ApiOperation({ summary: 'F08 - Ajouter une action/tâche au plan d’accompagnement' })
   async addTask(

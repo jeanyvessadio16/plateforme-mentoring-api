@@ -6,6 +6,7 @@ import {
   IsString,
   IsUrl,
   MaxLength,
+  ValidateIf,
 } from 'class-validator';
 
 export class BookSessionDto {
@@ -42,6 +43,19 @@ export class BookSessionDto {
   @ApiProperty({ description: 'Date et heure de fin (ISO 8601)' })
   @IsDateString()
   dateFin: string;
+
+  @ApiPropertyOptional({ description: 'URL du visuel de la session (http/https)' })
+  @ValidateIf((_, v) => v !== null && v !== undefined && v !== '')
+  @IsString()
+  @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+  @IsOptional()
+  imageUrl?: string;
+
+  @ApiPropertyOptional({ description: 'Visuel de la session encodé en base64 (JPG, PNG, WEBP <= 5 Mo)' })
+  @IsString()
+  @MaxLength(8000000)
+  @IsOptional()
+  imageBase64?: string;
 
   @ApiPropertyOptional({ description: 'Lien de visioconférence sécurisé (http/https)' })
   @IsUrl({ protocols: ['http', 'https'], require_protocol: true })

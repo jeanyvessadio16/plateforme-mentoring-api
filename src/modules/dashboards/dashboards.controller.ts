@@ -26,9 +26,9 @@ export class DashboardsController {
     return this.dashboardsService.getBeneficiaryDashboard(userId);
   }
 
-  @Roles(UserRole.MENTOR, UserRole.ADMIN)
+  @Roles(UserRole.MENTOR, UserRole.EXPERT, UserRole.ADMIN)
   @Get('mentor')
-  @ApiOperation({ summary: 'F14 - Tableau de bord complet du mentor' })
+  @ApiOperation({ summary: 'F14 - Tableau de bord complet du mentor / expert accompagnant' })
   async getMentorDashboard(@CurrentUser('id') userId: string) {
     return this.dashboardsService.getMentorDashboard(userId);
   }

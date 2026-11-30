@@ -1,6 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
 import { IsBoolean, IsDateString, IsOptional, IsString, MaxLength } from 'class-validator';
+import { ToBoolean } from '../../../common/decorators/to-boolean.decorator.js';
 
 export class UpdateGoalDto {
   @ApiPropertyOptional()
@@ -27,9 +27,7 @@ export class UpdateGoalDto {
   echeance?: string;
 
   @ApiPropertyOptional()
-  @Transform(({ value }) =>
-    value === undefined ? undefined : value === true || value === 'true',
-  )
+  @ToBoolean()
   @IsBoolean()
   @IsOptional()
   isCompleted?: boolean;

@@ -16,6 +16,10 @@ import {
 import { oauth2 as googleOauth2 } from 'googleapis/build/src/apis/oauth2/index.js';
 import { SignJWT, jwtVerify } from 'jose';
 import { PrismaService } from '../../core/database/prisma.service.js';
+import {
+  decryptOAuthSecret,
+  encryptOAuthSecret,
+} from '../../common/security/token-cipher.js';
 import { SessionStatus } from '../../generated/prisma/client.js';
 import type { GoogleAuthUrlQueryDto } from './dto/google-auth-url-query.dto.js';
 import type { ExchangeGoogleCodeDto } from './dto/exchange-google-code.dto.js';
@@ -74,11 +78,13 @@ const GOOGLE_CALENDAR_SCOPES = [
 ];
 
 const DEFAULT_TIMEZONE = 'Africa/Dakar';
+const STATE_NONCE_TTL_MS = 15 * 60 * 1000;
 
 @Injectable()
 export class GoogleCalendarService {
   private readonly logger = new Logger(GoogleCalendarService.name);
   private cachedFileCreds: CredentialsJsonSection | null | undefined = undefined;
+  private readonly pendingStateNonces = new Map<string, number>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -169,10 +175,36 @@ export class GoogleCalendarService {
 
   private sanitizeReturnTo(rawReturnTo?: string): string {
     const trimmed = (rawReturnTo ?? '').trim();
-    if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//')) {
+    if (
+      !trimmed ||
+      !trimmed.startsWith('/') ||
+      trimmed.startsWith('//') ||
+      trimmed.includes('\\') ||
+      /[\r\n\t]/.test(trimmed)
+    ) {
       return '/dashboard';
     }
     return trimmed;
+  }
+
+  private getTokenEncryptionMaterial(clientSecret: string): string {
+    return (
+      this.configService.get<string>('GOOGLE_TOKEN_ENCRYPTION_KEY')?.trim() ||
+      this.configService.get<string>('GOOGLE_STATE_SECRET')?.trim() ||
+      this.configService.get<string>('SUPABASE_SECRET_KEY')?.trim() ||
+      clientSecret
+    );
+  }
+
+  private pruneExpiredNonces(now = Date.now()): void {
+    if (this.pendingStateNonces.size < 2000) {
+      return;
+    }
+    for (const [nonce, expiresAt] of this.pendingStateNonces) {
+      if (expiresAt <= now) {
+        this.pendingStateNonces.delete(nonce);
+      }
+    }
   }
 
   private hasCalendarWriteScope(scope?: string | null): boolean {
@@ -201,11 +233,16 @@ export class GoogleCalendarService {
     payload: VerifiedOAuthState,
     clientSecret: string,
   ): Promise<string> {
+    const nonce = randomUUID();
+    const now = Date.now();
+    this.pruneExpiredNonces(now);
+    this.pendingStateNonces.set(nonce, now + STATE_NONCE_TTL_MS);
+
     return new SignJWT({
       returnTo: payload.returnTo,
       redirectUri: payload.redirectUri,
       purpose: 'google_calendar_oauth',
-      nonce: randomUUID(),
+      nonce,
     })
       .setProtectedHeader({ alg: 'HS256' })
       .setSubject(payload.userId)
@@ -234,6 +271,20 @@ export class GoogleCalendarService {
           'Ce jeton d’autorisation Google Agenda appartient à une autre session utilisateur.',
         );
       }
+
+      const nonce = typeof payload.nonce === 'string' ? payload.nonce : '';
+      if (!nonce) {
+        throw new BadRequestException('Nonce OAuth manquant dans state.');
+      }
+      const nonceExp = this.pendingStateNonces.get(nonce);
+      if (nonceExp === undefined || nonceExp <= Date.now()) {
+        this.pendingStateNonces.delete(nonce);
+        throw new BadRequestException(
+          'Ce jeton d’autorisation Google Agenda a déjà été utilisé ou a expiré.',
+        );
+      }
+      // Consommation à usage unique (anti-rejeu)
+      this.pendingStateNonces.delete(nonce);
 
       const redirectUri =
         typeof payload.redirectUri === 'string' ? payload.redirectUri : '';
@@ -408,13 +459,27 @@ export class GoogleCalendarService {
       select: { refreshToken: true, googleEmail: true },
     });
 
+    const keyMaterial = this.getTokenEncryptionMaterial(config.clientSecret);
+    const encryptedAccessToken = encryptOAuthSecret(
+      tokens.access_token,
+      keyMaterial,
+    )!;
+    const rawRefreshToken =
+      tokens.refresh_token ??
+      decryptOAuthSecret(existing?.refreshToken ?? null, keyMaterial) ??
+      null;
+    const encryptedRefreshToken = encryptOAuthSecret(
+      rawRefreshToken,
+      keyMaterial,
+    );
+
     const saved = await this.prisma.googleCalendarAccount.upsert({
       where: { userId },
       create: {
         userId,
         googleEmail,
-        accessToken: tokens.access_token,
-        refreshToken: tokens.refresh_token ?? null,
+        accessToken: encryptedAccessToken,
+        refreshToken: encryptedRefreshToken,
         scope: tokens.scope ?? GOOGLE_CALENDAR_SCOPES.join(' '),
         tokenType: tokens.token_type ?? 'Bearer',
         expiryDate: tokens.expiry_date ? new Date(tokens.expiry_date) : null,
@@ -423,8 +488,8 @@ export class GoogleCalendarService {
       },
       update: {
         googleEmail: googleEmail ?? existing?.googleEmail ?? null,
-        accessToken: tokens.access_token,
-        refreshToken: tokens.refresh_token ?? existing?.refreshToken ?? null,
+        accessToken: encryptedAccessToken,
+        refreshToken: encryptedRefreshToken,
         scope: tokens.scope ?? GOOGLE_CALENDAR_SCOPES.join(' '),
         tokenType: tokens.token_type ?? 'Bearer',
         expiryDate: tokens.expiry_date ? new Date(tokens.expiry_date) : null,
@@ -473,12 +538,15 @@ export class GoogleCalendarService {
     const config = this.resolveOAuthConfig();
     if (config) {
       try {
+        const keyMaterial = this.getTokenEncryptionMaterial(config.clientSecret);
         const oauth2Client = new googleAuth.OAuth2(
           config.clientId,
           config.clientSecret,
           config.defaultRedirectUri,
         );
-        const tokenToRevoke = account.refreshToken || account.accessToken;
+        const tokenToRevoke =
+          decryptOAuthSecret(account.refreshToken, keyMaterial) ||
+          decryptOAuthSecret(account.accessToken, keyMaterial);
         if (tokenToRevoke) {
           await oauth2Client.revokeToken(tokenToRevoke);
         }
@@ -516,6 +584,27 @@ export class GoogleCalendarService {
       return null;
     }
 
+    const keyMaterial = this.getTokenEncryptionMaterial(config.clientSecret);
+    let decryptedAccessToken: string | null = null;
+    let decryptedRefreshToken: string | null = null;
+    try {
+      decryptedAccessToken = decryptOAuthSecret(account.accessToken, keyMaterial);
+      decryptedRefreshToken = decryptOAuthSecret(
+        account.refreshToken,
+        keyMaterial,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `Impossible de déchiffrer les jetons Google Agenda (${ownerUserId}): ${msg}`,
+      );
+      return null;
+    }
+
+    if (!decryptedAccessToken) {
+      return null;
+    }
+
     const oauth2Client = new googleAuth.OAuth2(
       config.clientId,
       config.clientSecret,
@@ -523,8 +612,8 @@ export class GoogleCalendarService {
     );
 
     oauth2Client.setCredentials({
-      access_token: account.accessToken,
-      refresh_token: account.refreshToken ?? undefined,
+      access_token: decryptedAccessToken,
+      refresh_token: decryptedRefreshToken ?? undefined,
       expiry_date: account.expiryDate ? account.expiryDate.getTime() : undefined,
     });
 
@@ -532,7 +621,7 @@ export class GoogleCalendarService {
       account.expiryDate !== null &&
       account.expiryDate.getTime() <= Date.now() + 60_000;
 
-    if (isExpiringSoon && account.refreshToken) {
+    if (isExpiringSoon && decryptedRefreshToken) {
       try {
         const refreshed = await oauth2Client.refreshAccessToken();
         const creds = refreshed.credentials;
@@ -540,8 +629,15 @@ export class GoogleCalendarService {
           await this.prisma.googleCalendarAccount.update({
             where: { userId: ownerUserId },
             data: {
-              accessToken: creds.access_token,
-              ...(creds.refresh_token ? { refreshToken: creds.refresh_token } : {}),
+              accessToken: encryptOAuthSecret(creds.access_token, keyMaterial)!,
+              ...(creds.refresh_token
+                ? {
+                    refreshToken: encryptOAuthSecret(
+                      creds.refresh_token,
+                      keyMaterial,
+                    ),
+                  }
+                : {}),
               ...(creds.expiry_date
                 ? { expiryDate: new Date(creds.expiry_date) }
                 : {}),

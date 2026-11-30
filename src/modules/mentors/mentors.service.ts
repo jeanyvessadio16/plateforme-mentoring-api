@@ -62,7 +62,13 @@ export class MentorsService {
       throw new NotFoundException('Utilisateur introuvable.');
     }
 
-    // Création ou mise à jour du profil mentor
+    if (user.role === UserRole.EXPERT || user.role === UserRole.PARTENAIRE) {
+      throw new ForbiddenException(
+        'Ce type de compte ne peut pas être converti via cette route.',
+      );
+    }
+
+    // Création ou mise à jour du profil mentor (toujours soumis à validation administrative)
     const mentorProfile = await this.prisma.mentorProfile.upsert({
       where: { userId },
       create: {
@@ -78,11 +84,10 @@ export class MentorsService {
         disponibilites: dto.disponibilites,
         biographie: dto.biographie,
         photoUrl: dto.photoUrl,
-        cvUrl: dto.cvUrl,
         linkedinUrl: dto.linkedinUrl,
         references: dto.references,
-        statutValidation: AccountStatus.PENDING, // Toujours soumis à validation administrative
-        isAvailable: true,
+        statutValidation: AccountStatus.PENDING,
+        isAvailable: false,
       },
       update: {
         fonction: dto.fonction,
@@ -96,9 +101,10 @@ export class MentorsService {
         disponibilites: dto.disponibilites,
         biographie: dto.biographie,
         photoUrl: dto.photoUrl,
-        cvUrl: dto.cvUrl,
         linkedinUrl: dto.linkedinUrl,
         references: dto.references,
+        statutValidation: AccountStatus.PENDING,
+        isAvailable: false,
       },
     });
 

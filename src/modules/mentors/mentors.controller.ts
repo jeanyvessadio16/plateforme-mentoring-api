@@ -20,6 +20,7 @@ import { UpdateAvailabilityDto } from './dto/update-availability.dto.js';
 import { UpdateMentorProfileDto } from './dto/update-mentor-profile.dto.js';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { Public } from '../../common/decorators/public.decorator.js';
+import { RequireActiveAccount } from '../../common/decorators/require-active-account.decorator.js';
 import { Roles } from '../../common/decorators/roles.decorator.js';
 import { UserRole } from '../../generated/prisma/client.js';
 
@@ -29,6 +30,7 @@ import { UserRole } from '../../generated/prisma/client.js';
 export class MentorsController {
   constructor(private readonly mentorsService: MentorsService) {}
 
+  @Roles(UserRole.BENEFICIAIRE, UserRole.MENTOR, UserRole.ADMIN)
   @Post('apply')
   @ApiOperation({
     summary: 'Soumettre une candidature pour devenir mentor (F03)',
@@ -58,6 +60,8 @@ export class MentorsController {
     return this.mentorsService.updateMyMentorProfile(userId, dto);
   }
 
+  @Roles(UserRole.MENTOR, UserRole.EXPERT, UserRole.ADMIN)
+  @RequireActiveAccount()
   @Patch('me/availability')
   @ApiOperation({
     summary: 'Suspendre ou réactiver ma disponibilité de mentor (F03)',

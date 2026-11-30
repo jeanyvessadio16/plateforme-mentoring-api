@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform, Type } from 'class-transformer';
+import { Type } from 'class-transformer';
 import {
   IsBoolean,
   IsDateString,
@@ -9,6 +9,7 @@ import {
   Max,
   Min,
 } from 'class-validator';
+import { ToBoolean } from '../../../common/decorators/to-boolean.decorator.js';
 
 const HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -37,17 +38,13 @@ export class UpdateSlotDto {
   specificDate?: string;
 
   @ApiPropertyOptional()
-  @Transform(({ value }) =>
-    value === undefined ? undefined : value === true || value === 'true',
-  )
+  @ToBoolean()
   @IsBoolean()
   @IsOptional()
   isRecurring?: boolean;
 
   @ApiPropertyOptional()
-  @Transform(({ value }) =>
-    value === undefined ? undefined : value === true || value === 'true',
-  )
+  @ToBoolean()
   @IsBoolean()
   @IsOptional()
   isActive?: boolean;

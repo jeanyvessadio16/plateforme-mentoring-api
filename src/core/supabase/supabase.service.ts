@@ -1,38 +1,79 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+
+export const PUBLIC_IMAGES_BUCKET = 'plateforme-images';
+const MAX_PUBLIC_IMAGE_BYTES = 5 * 1024 * 1024;
+
+const NOOP_AUTH_STORAGE = {
+  getItem: () => null,
+  setItem: () => {},
+  removeItem: () => {},
+};
 
 @Injectable()
 export class SupabaseService {
   private readonly logger = new Logger(SupabaseService.name);
+  private readonly supabaseUrl: string;
+  private readonly publishableKey: string;
   private client: SupabaseClient;
   private adminClient: SupabaseClient;
 
   constructor(private readonly configService: ConfigService) {
-    const url = this.configService.get<string>('SUPABASE_URL') || '';
-    const secretKey = this.configService.get<string>('SUPABASE_SECRET_KEY') || '';
+    const url = this.configService.get<string>('SUPABASE_URL')?.trim() || '';
+    const secretKey =
+      this.configService.get<string>('SUPABASE_SECRET_KEY')?.trim() || '';
     const publishableKey =
-      this.configService.get<string>('SUPABASE_PUBLISHABLE_KEY') || secretKey;
+      this.configService.get<string>('SUPABASE_PUBLISHABLE_KEY')?.trim() || '';
 
-    if (!url || !secretKey) {
-      this.logger.warn('Supabase URL ou clés manquantes dans les variables d’environnement.');
+    this.supabaseUrl = url;
+    this.publishableKey = publishableKey;
+
+    if (!url || !secretKey || !publishableKey) {
+      this.logger.warn(
+        'Configuration Supabase incomplète (SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY ou SUPABASE_SECRET_KEY manquante).',
+      );
     }
 
-    // Client public pour les opérations d'authentification utilisateur standard
-    this.client = createClient(url, publishableKey, {
+    // Client public sans persistance ni stockage mémoire partagé entre requêtes
+    this.client = createClient(url, publishableKey || 'missing-publishable-key', {
       auth: {
         persistSession: false,
         autoRefreshToken: false,
+        detectSessionInUrl: false,
+        storage: NOOP_AUTH_STORAGE,
       },
     });
 
     // Client admin (service_role) pour la gestion avancée des utilisateurs et du stockage
-    this.adminClient = createClient(url, secretKey, {
+    this.adminClient = createClient(url, secretKey || 'missing-secret-key', {
       auth: {
         persistSession: false,
         autoRefreshToken: false,
+        detectSessionInUrl: false,
+        storage: NOOP_AUTH_STORAGE,
       },
     });
+  }
+
+  /**
+   * Crée un client Supabase éphémère isolé pour une opération d'authentification utilisateur
+   * afin d'éviter toute contamination de session entre requêtes HTTP concurrentes.
+   */
+  createEphemeralClient(): SupabaseClient {
+    return createClient(
+      this.supabaseUrl,
+      this.publishableKey || 'missing-publishable-key',
+      {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false,
+          storage: NOOP_AUTH_STORAGE,
+        },
+      },
+    );
   }
 
   /**
@@ -206,5 +247,117 @@ export class SupabaseService {
     }
 
     return removedCount;
+  }
+
+  private detectValidImageSignature(
+    buffer: Buffer,
+  ): { mimeType: string; ext: string } | null {
+    if (
+      buffer.length >= 3 &&
+      buffer[0] === 0xff &&
+      buffer[1] === 0xd8 &&
+      buffer[2] === 0xff
+    ) {
+      return { mimeType: 'image/jpeg', ext: 'jpg' };
+    }
+    if (
+      buffer.length >= 8 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47 &&
+      buffer[4] === 0x0d &&
+      buffer[5] === 0x0a &&
+      buffer[6] === 0x1a &&
+      buffer[7] === 0x0a
+    ) {
+      return { mimeType: 'image/png', ext: 'png' };
+    }
+    if (
+      buffer.length >= 12 &&
+      buffer[0] === 0x52 &&
+      buffer[1] === 0x49 &&
+      buffer[2] === 0x46 &&
+      buffer[3] === 0x46 &&
+      buffer[8] === 0x57 &&
+      buffer[9] === 0x45 &&
+      buffer[10] === 0x42 &&
+      buffer[11] === 0x50
+    ) {
+      return { mimeType: 'image/webp', ext: 'webp' };
+    }
+    return null;
+  }
+
+  /**
+   * Valide les octets magiques (JPG, PNG, WEBP <= 5 Mo) et téléverse le visuel dans `plateforme-images`
+   */
+  async uploadValidatedPublicImage(
+    base64Data: string,
+    folderPrefix: string,
+  ): Promise<string> {
+    const cleaned = base64Data
+      .replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '')
+      .trim();
+    if (!cleaned) {
+      throw new BadRequestException('Le fichier visuel sélectionné est vide.');
+    }
+
+    const buffer = Buffer.from(cleaned, 'base64');
+    if (buffer.length === 0) {
+      throw new BadRequestException('Le fichier visuel sélectionné est vide.');
+    }
+    if (buffer.length > MAX_PUBLIC_IMAGE_BYTES) {
+      throw new BadRequestException('Le visuel ne doit pas dépasser 5 Mo.');
+    }
+
+    const detected = this.detectValidImageSignature(buffer);
+    if (!detected) {
+      throw new BadRequestException(
+        'Format non supporté. Veuillez téléverser une image JPG, PNG ou WEBP.',
+      );
+    }
+
+    const safePrefix = folderPrefix.replace(/^\/+|\/+$/g, '');
+    const storagePath = `${safePrefix}/${randomUUID()}.${detected.ext}`;
+    return this.uploadFile(
+      PUBLIC_IMAGES_BUCKET,
+      storagePath,
+      buffer,
+      detected.mimeType,
+    );
+  }
+
+  /**
+   * Supprime best-effort une image hébergée dans `plateforme-images` sous un préfixe autorisé
+   */
+  async removeOwnedPublicImageBestEffort(
+    publicUrl: string | null | undefined,
+    allowedPrefix: string,
+  ): Promise<void> {
+    const supabaseUrl = this.getSupabaseUrl()?.replace(/\/+$/, '');
+    if (!publicUrl || !supabaseUrl) {
+      return;
+    }
+
+    const baseMarker = `${supabaseUrl}/storage/v1/object/public/${PUBLIC_IMAGES_BUCKET}/`;
+    if (!publicUrl.startsWith(baseMarker)) {
+      return;
+    }
+
+    const relativePath = decodeURIComponent(
+      publicUrl.slice(baseMarker.length).split('?')[0],
+    ).replace(/^\/+/, '');
+    const normalizedAllowed = allowedPrefix.replace(/^\/+|\/+$/g, '') + '/';
+
+    if (
+      !relativePath ||
+      relativePath.split('/').includes('..') ||
+      !relativePath.startsWith(normalizedAllowed)
+    ) {
+      return;
+    }
+
+    await this.removeFile(PUBLIC_IMAGES_BUCKET, relativePath);
   }
 }

@@ -434,6 +434,7 @@ model MentorshipSession {
   titre                 String
   dateDebut             DateTime
   dateFin               DateTime
+  imageUrl              String?
   meetingUrl            String?
   googleEventId         String?
   googleEventHtmlLink   String?
@@ -516,6 +517,7 @@ model Masterclass {
   categorie       String
   dateSession     DateTime
   duree           Int
+  imageUrl              String?
   lienLive              String?
   lienReplay            String?
   googleEventId         String?

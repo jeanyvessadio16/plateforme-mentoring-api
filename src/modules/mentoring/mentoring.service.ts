@@ -169,8 +169,8 @@ export class MentoringService {
         message: dto.message,
       },
       include: {
-        mentor: { select: { id: true, nom: true, prenom: true, email: true } },
-        mentee: { select: { id: true, nom: true, prenom: true, email: true } },
+        mentor: { select: { id: true, nom: true, prenom: true } },
+        mentee: { select: { id: true, nom: true, prenom: true } },
       },
     });
 
@@ -605,7 +605,26 @@ export class MentoringService {
     taskId: string,
     dto: UpdateTaskDto,
   ) {
-    await this.getAuthorizedProgram(userId, userRole, programId, 'participant');
+    const program = await this.getAuthorizedProgram(
+      userId,
+      userRole,
+      programId,
+      'participant',
+    );
+
+    const isMentorOrAdmin =
+      program.mentorId === userId || userRole === UserRole.ADMIN;
+    if (
+      !isMentorOrAdmin &&
+      (dto.titre !== undefined ||
+        dto.description !== undefined ||
+        dto.goalId !== undefined ||
+        dto.echeance !== undefined)
+    ) {
+      throw new ForbiddenException(
+        'Seul le mentor ou expert peut modifier l’intitulé, la description ou l’échéance d’une tâche.',
+      );
+    }
 
     const existing = await this.prisma.mentorshipTask.findFirst({
       where: { id: taskId, programId },
@@ -706,7 +725,10 @@ export class MentoringService {
       where: {
         status: { not: TaskStatus.COMPLETED },
         echeance: { gte: now, lte: in24Hours },
-        program: { status: ProgramStatus.ACTIVE },
+        program: {
+          status: ProgramStatus.ACTIVE,
+          mentee: { statutCompte: AccountStatus.ACTIVE },
+        },
       },
       include: {
         program: { select: { id: true, titre: true, menteeId: true } },

@@ -11,6 +11,7 @@ import { ConfigService } from '@nestjs/config';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator.js';
 import { ALLOW_UNREGISTERED_KEY } from '../decorators/allow-unregistered.decorator.js';
+import { isAccessTokenRevoked } from '../security/token-revocation.js';
 import { PrismaService } from '../../core/database/prisma.service.js';
 import { AccountStatus } from '../../generated/prisma/client.js';
 
@@ -18,6 +19,7 @@ import { AccountStatus } from '../../generated/prisma/client.js';
 export class SupabaseAuthGuard implements CanActivate {
   private readonly logger = new Logger(SupabaseAuthGuard.name);
   private jwks: ReturnType<typeof createRemoteJWKSet> | null = null;
+  private expectedIssuer: string | undefined;
 
   constructor(
     private readonly reflector: Reflector,
@@ -25,6 +27,7 @@ export class SupabaseAuthGuard implements CanActivate {
     private readonly prisma: PrismaService,
   ) {
     const jwksUrl = this.configService.get<string>('SUPABASE_JWKS_URL');
+    this.expectedIssuer = this.resolveExpectedIssuer(jwksUrl);
     if (jwksUrl) {
       try {
         this.jwks = createRemoteJWKSet(new URL(jwksUrl));
@@ -33,6 +36,24 @@ export class SupabaseAuthGuard implements CanActivate {
         this.logger.error(`Impossible d'initialiser le JWKS Supabase: ${errMsg}`);
       }
     }
+  }
+
+  private resolveExpectedIssuer(jwksUrl?: string): string | undefined {
+    const supabaseUrl = this.configService.get<string>('SUPABASE_URL')?.trim();
+    if (supabaseUrl && /^https?:\/\//i.test(supabaseUrl)) {
+      return `${supabaseUrl.replace(/\/+$/, '')}/auth/v1`;
+    }
+    if (jwksUrl) {
+      try {
+        const parsed = new URL(jwksUrl);
+        if (parsed.pathname.startsWith('/auth/v1/')) {
+          return `${parsed.origin}/auth/v1`;
+        }
+      } catch {
+        // Ignorer URL mal formée
+      }
+    }
+    return undefined;
   }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -57,24 +78,38 @@ export class SupabaseAuthGuard implements CanActivate {
       if (!jwksUrl) {
         throw new UnauthorizedException('Configuration SUPABASE_JWKS_URL manquante.');
       }
+      this.expectedIssuer = this.resolveExpectedIssuer(jwksUrl);
       this.jwks = createRemoteJWKSet(new URL(jwksUrl));
     }
 
     let payload: any;
     try {
-      const result = await jwtVerify(token, this.jwks);
+      const verifyOptions = this.expectedIssuer
+        ? { issuer: this.expectedIssuer, audience: 'authenticated' }
+        : { audience: 'authenticated' };
+      const result = await jwtVerify(token, this.jwks, verifyOptions);
       payload = result.payload;
     } catch (err: any) {
       this.logger.warn(`Échec de validation JWT: ${err.message}`);
       throw new UnauthorizedException('Jeton d’authentification invalide ou expiré.');
     }
 
-    request.accessToken = token;
-
     const supabaseUid = payload.sub;
     if (!supabaseUid) {
       throw new UnauthorizedException('Identifiant utilisateur manquant dans le jeton.');
     }
+
+    if (
+      isAccessTokenRevoked(
+        token,
+        supabaseUid,
+        typeof payload.iat === 'number' ? payload.iat : undefined,
+      )
+    ) {
+      throw new UnauthorizedException('Cette session a été révoquée. Veuillez vous reconnecter.');
+    }
+
+    request.accessToken = token;
 
     // Récupération de l'utilisateur en base de données
     const user = await this.prisma.user.findUnique({
