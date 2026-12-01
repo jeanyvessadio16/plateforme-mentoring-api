@@ -3,9 +3,11 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../../core/database/prisma.service.js';
+import { MailService } from '../../core/mail/mail.service.js';
 import {
   AccountStatus,
   NotificationType,
@@ -21,7 +23,10 @@ import type { FilterOpportunitiesDto } from './dto/filter-opportunities.dto.js';
 export class OpportunitiesService {
   private readonly logger = new Logger(OpportunitiesService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly mailService?: MailService,
+  ) {}
 
   async findAll(filter: FilterOpportunitiesDto) {
     const page = filter.page || 1;
@@ -184,20 +189,39 @@ export class OpportunitiesService {
             role: UserRole.BENEFICIAIRE,
             statutCompte: AccountStatus.ACTIVE,
           },
-          select: { id: true },
+          select: { id: true, email: true, prenom: true, nom: true },
           take: 1000,
         });
 
         if (beneficiaries.length > 0) {
+          const notifTitle = `Nouvelle opportunité : ${created.titre}`;
+          const notifMessage = `${created.organisation} — ${created.categorie}`;
+
           await this.prisma.notification.createMany({
             data: beneficiaries.map((b) => ({
               userId: b.id,
               type: NotificationType.OPPORTUNITE,
-              titre: `Nouvelle opportunité : ${created.titre}`,
-              message: `${created.organisation} — ${created.categorie}`,
+              titre: notifTitle,
+              message: notifMessage,
               data: { opportunityId: created.id },
             })),
           });
+
+          if (this.mailService) {
+            const mailSvc = this.mailService;
+            void Promise.allSettled(
+              beneficiaries
+                .filter((b): b is typeof b & { email: string } => Boolean(b.email))
+                .map((b) =>
+                  mailSvc.sendNotificationEmail(
+                    b.email,
+                    `${b.prenom || ''} ${b.nom || ''}`.trim(),
+                    notifTitle,
+                    notifMessage,
+                  ),
+                ),
+            );
+          }
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);

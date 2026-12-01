@@ -18,6 +18,7 @@ const EMAIL_NOTIFICATION_TYPES = new Set<NotificationType>([
   NotificationType.ACCEPTATION,
   NotificationType.RENDEZ_VOUS,
   NotificationType.MESSAGE,
+  NotificationType.OPPORTUNITE,
   NotificationType.MASTERCLASS,
   NotificationType.ECHEANCE,
   NotificationType.SYSTEM,

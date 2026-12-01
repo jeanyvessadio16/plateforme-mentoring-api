@@ -30,17 +30,17 @@ src/
   modules/
     auth/           # F01 — Inscription, connexion, OTP/callback, refresh, mot de passe
     users/          # F02 — Profil utilisateur, avatar, profil public, export & oubli RGPD
-    mentors/        # F03 & F06 — Candidature mentor, disponibilité, catalogue filtrable
+    mentors/        # F03 & F06 — Candidature mentor, CV PDF privé, disponibilité, catalogue filtrable
     diagnostic/     # F04 — Questionnaire de diagnostic & profil de besoin
     matching/       # F05 — Moteur multicritère pondéré (6 critères) & filtres
-    mentoring/      # F07 & F08 — Demandes, parcours, objectifs, tâches, ressources, rappels J-1
-    sessions/       # F09 — Créneaux de disponibilité, sessions, anti-chevauchement, rappels 24h
+    mentoring/      # F07 & F08 — Demandes, parcours, objectifs, tâches, commentaires, ressources, rappels J-1
+    sessions/       # F09 — Créneaux de disponibilité, sessions, Google Calendar/Meet, rappels 24h
     messaging/      # F10 — Conversations autorisées, messages, pièces jointes privées signées
-    masterclasses/  # F11 — Catalogue, inscriptions, liens live/replay protégés, présences
-    opportunities/  # F12 — Hub d'opportunités (8 catégories), favoris, archivage auto Cron
+    masterclasses/  # F11 — Catalogue, inscriptions, live/replay & ressources protégés, présences
+    opportunities/  # F12 — Hub d'opportunités (8 catégories), favoris, e-mails & archivage auto Cron
     dashboards/     # F13 & F14 — Tableaux de bord bénéficiaire, mentor, expert, partenaire
-    notifications/  # F15 — Notifications in-app et e-mails transactionnels
-    admin/          # F16 & F17 — Modération, validations CV signé, rôles, KPIs, exports CSV/XLSX/PDF
+    notifications/  # F15 — Notifications in-app et e-mails transactionnels (7 types)
+    admin/          # F16 & F17 — Modération, validations CV signé, rôles, KPIs (dont entreprises), exports CSV/XLSX/PDF
 prisma/
   schema.prisma     # Modèle de données PostgreSQL
   migrations/       # Migrations SQL versionnées
@@ -79,7 +79,7 @@ Buckets Supabase Storage attendus :
 pnpm install
 
 # Appliquer les migrations sur une nouvelle base PostgreSQL
-npx prisma migrate deploy
+npx prisma migrate deploy --config prisma7.config.ts
 
 # Note : si la base Supabase existante a déjà été initialisée avant le versionnement :
 # npx prisma migrate resolve --applied 20260101000000_init

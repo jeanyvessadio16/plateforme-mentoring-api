@@ -21,6 +21,11 @@ describe('MasterclassesService', () => {
       findUnique: vi.fn(),
       create: vi.fn(),
     },
+    masterclassResource: {
+      create: vi.fn(),
+      findFirst: vi.fn(),
+      delete: vi.fn(),
+    },
   };
 
   const mockEmitter = { emit: vi.fn() };
@@ -111,5 +116,38 @@ describe('MasterclassesService', () => {
     await expect(
       service.remove('mc-owned', { id: 'expert-2', role: UserRole.EXPERT }),
     ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('allows owning expert to add resources and exposes them to registered participants (F11)', async () => {
+    mockPrisma.masterclass.findUnique.mockResolvedValue({
+      id: 'mc-1',
+      createdById: 'expert-1',
+      titre: 'Atelier Financement',
+      statut: MasterclassStatus.UPCOMING,
+      lienLive: 'https://meet.example.com/live',
+      lienReplay: null,
+      resources: [{ id: 'res-1', titre: 'Support PDF', url: 'https://acceent.sn/deck.pdf' }],
+    });
+    mockPrisma.masterclassResource.create.mockResolvedValue({
+      id: 'res-1',
+      titre: 'Support PDF',
+      url: 'https://acceent.sn/deck.pdf',
+    });
+
+    const added = await service.addResource(
+      'mc-1',
+      { titre: 'Support PDF', url: 'https://acceent.sn/deck.pdf' },
+      { id: 'expert-1', role: UserRole.EXPERT },
+    );
+    expect(added.id).toBe('res-1');
+
+    mockPrisma.masterclassRegistration.findUnique.mockResolvedValue({ id: 'reg-1' });
+    const resources = await service.listResources(
+      'mc-1',
+      'ben-1',
+      UserRole.BENEFICIAIRE,
+    );
+    expect(resources).toHaveLength(1);
+    expect(resources[0].titre).toBe('Support PDF');
   });
 });

@@ -23,6 +23,7 @@ import { CreateMasterclassDto } from './dto/create-masterclass.dto.js';
 import { UpdateMasterclassDto } from './dto/update-masterclass.dto.js';
 import { FilterMasterclassesDto } from './dto/filter-masterclasses.dto.js';
 import { MarkAttendanceDto } from './dto/mark-attendance.dto.js';
+import { CreateMasterclassResourceDto } from './dto/create-masterclass-resource.dto.js';
 
 @ApiTags('Masterclasses')
 @ApiBearerAuth('JWT-auth')
@@ -159,5 +160,59 @@ export class MasterclassesController {
       dto.attended,
       { id: userId, role: userRole },
     );
+  }
+
+  @Get(':id/resources')
+  @ApiOperation({
+    summary: 'F11 - Lister les ressources pédagogiques d’une masterclass (inscrits, expert propriétaire ou admin)',
+  })
+  async listResources(
+    @Param('id') id: string,
+    @CurrentUser('id') userId: string,
+    @CurrentUser('role') userRole: UserRole,
+    @CurrentUser('statutCompte') statutCompte: AccountStatus,
+  ) {
+    return this.masterclassesService.listResources(
+      id,
+      userId,
+      userRole,
+      statutCompte,
+    );
+  }
+
+  @Roles(UserRole.ADMIN, UserRole.EXPERT)
+  @RequireActiveAccount()
+  @Post(':id/resources')
+  @ApiOperation({
+    summary: 'F11 - Ajouter une ressource pédagogique à une masterclass (Admin / Expert propriétaire)',
+  })
+  async addResource(
+    @Param('id') id: string,
+    @Body() dto: CreateMasterclassResourceDto,
+    @CurrentUser('id') userId: string,
+    @CurrentUser('role') userRole: UserRole,
+  ) {
+    return this.masterclassesService.addResource(id, dto, {
+      id: userId,
+      role: userRole,
+    });
+  }
+
+  @Roles(UserRole.ADMIN, UserRole.EXPERT)
+  @RequireActiveAccount()
+  @Delete(':id/resources/:resourceId')
+  @ApiOperation({
+    summary: 'F11 - Supprimer une ressource pédagogique d’une masterclass (Admin / Expert propriétaire)',
+  })
+  async removeResource(
+    @Param('id') id: string,
+    @Param('resourceId') resourceId: string,
+    @CurrentUser('id') userId: string,
+    @CurrentUser('role') userRole: UserRole,
+  ) {
+    return this.masterclassesService.removeResource(id, resourceId, {
+      id: userId,
+      role: userRole,
+    });
   }
 }

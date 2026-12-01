@@ -119,6 +119,12 @@ export class ApplyMentorDto {
   @IsOptional()
   cvUrl?: string;
 
+  @ApiPropertyOptional({ description: 'CV PDF encodé en Base64 (<= 5 Mo)' })
+  @IsString()
+  @MaxLength(8000000)
+  @IsOptional()
+  cvBase64?: string;
+
   @ApiPropertyOptional({ description: 'URL du profil LinkedIn' })
   @IsUrl(
     { protocols: ['http', 'https'], require_protocol: true },

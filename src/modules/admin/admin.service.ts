@@ -115,6 +115,8 @@ export class AdminService {
       totalOpportunitiesCount,
       activeOpportunitiesCount,
       employmentStageOpportunitiesCount,
+      trainingOpportunitiesCount,
+      distinctOpportunityOrganisations,
       pendingReportsCount,
     ] = await Promise.all([
       this.prisma.user.findMany({
@@ -168,6 +170,15 @@ export class AdminService {
           categorie: { in: [OpportunityCategory.EMPLOI, OpportunityCategory.STAGE] },
         },
       }),
+      this.prisma.opportunity.count({
+        where: { categorie: OpportunityCategory.FORMATION },
+      }),
+      typeof this.prisma.opportunity?.findMany === 'function'
+        ? this.prisma.opportunity.findMany({
+            select: { organisation: true },
+            distinct: ['organisation'],
+          })
+        : Promise.resolve([] as Array<{ organisation: string }>),
       this.prisma.report.count({ where: { status: ReportStatus.PENDING } }),
     ]);
 
@@ -267,6 +278,16 @@ export class AdminService {
       ? Math.round((ratingAggregate._avg.rating / 5) * 100)
       : 0;
 
+    const activePartnersCount = users.filter(
+      (u) => u.role === UserRole.PARTENAIRE && u.statutCompte === AccountStatus.ACTIVE,
+    ).length;
+    const distinctOrganisationsCount = new Set(
+      (distinctOpportunityOrganisations ?? [])
+        .map((item) => item.organisation?.trim().toLowerCase())
+        .filter(Boolean),
+    ).size;
+    const enterprisesCount = Math.max(activePartnersCount, distinctOrganisationsCount);
+
     return {
       kpis: {
         totalUsers: users.length,
@@ -289,9 +310,12 @@ export class AdminService {
         satisfactionRate,
         masterclassesCount,
         masterclassRegistrationsCount,
+        trainingOpportunitiesCount,
         totalOpportunitiesCount,
         activeOpportunitiesCount,
         employmentStageOpportunitiesCount,
+        activePartnersCount,
+        enterprisesCount,
         pendingReportsCount,
       },
       demographics: {

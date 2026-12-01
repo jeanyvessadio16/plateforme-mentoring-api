@@ -5,10 +5,12 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import type { NextFunction, Request, Response } from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module.js';
+import { httpOptimizationMiddleware } from './common/middleware/http-optimization.middleware.js';
 
 const UPLOAD_ROUTE_PREFIXES = [
   '/api/v1/auth/register',
   '/api/v1/users/me/avatar',
+  '/api/v1/mentors',
   '/api/v1/sessions',
   '/api/v1/masterclasses',
   '/api/v1/conversations',
@@ -72,12 +74,13 @@ async function bootstrap() {
   app.useBodyParser('json', { limit: '10mb' });
   app.useBodyParser('urlencoded', { extended: true, limit: '256kb' });
 
-  // 1. Sécurité des en-têtes HTTP (Helmet)
+  // 1. Sécurité des en-têtes HTTP (Helmet) & Compression/Cache faible débit (§34)
   app.use(
     helmet({
       crossOriginResourcePolicy: { policy: 'cross-origin' },
     }),
   );
+  app.use(httpOptimizationMiddleware);
 
   // 2. Cross-Origin Resource Sharing (CORS)
   const defaultAllowedOrigins = [

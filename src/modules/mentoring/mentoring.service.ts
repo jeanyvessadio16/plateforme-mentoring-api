@@ -32,6 +32,7 @@ import type { UpdateGoalDto } from './dto/update-goal.dto.js';
 import type { CreateTaskDto } from './dto/create-task.dto.js';
 import type { UpdateTaskDto } from './dto/update-task.dto.js';
 import type { CreateResourceDto } from './dto/create-resource.dto.js';
+import type { CreateProgramCommentDto } from './dto/create-program-comment.dto.js';
 
 @Injectable()
 export class MentoringService {
@@ -418,7 +419,13 @@ export class MentoringService {
           mentor: { select: { id: true, nom: true, prenom: true } },
           mentee: { select: { id: true, nom: true, prenom: true } },
           _count: {
-            select: { goals: true, tasks: true, resources: true, sessions: true },
+            select: {
+              goals: true,
+              tasks: true,
+              resources: true,
+              comments: true,
+              sessions: true,
+            },
           },
         },
         orderBy: { updatedAt: 'desc' },
@@ -449,6 +456,12 @@ export class MentoringService {
         goals: { orderBy: { createdAt: 'asc' } },
         tasks: { orderBy: { createdAt: 'asc' } },
         resources: { orderBy: { createdAt: 'desc' } },
+        comments: {
+          include: {
+            author: { select: { id: true, nom: true, prenom: true, role: true } },
+          },
+          orderBy: { createdAt: 'asc' },
+        },
         sessions: { orderBy: { dateDebut: 'desc' } },
       },
     });
@@ -710,6 +723,114 @@ export class MentoringService {
 
     await this.prisma.mentorshipResource.delete({ where: { id: resourceId } });
     return { message: 'Ressource supprimée.' };
+  }
+
+  async listComments(userId: string, userRole: UserRole, programId: string) {
+    await this.getAuthorizedProgram(userId, userRole, programId, 'participant');
+
+    return this.prisma.mentorshipComment.findMany({
+      where: { programId },
+      include: {
+        author: { select: { id: true, nom: true, prenom: true, role: true } },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+  }
+
+  async addComment(
+    userId: string,
+    userRole: UserRole,
+    programId: string,
+    dto: CreateProgramCommentDto,
+  ) {
+    const program = await this.getAuthorizedProgram(
+      userId,
+      userRole,
+      programId,
+      'participant',
+    );
+
+    if (dto.goalId) {
+      await this.ensureGoalInProgram(programId, dto.goalId);
+    }
+
+    if (dto.taskId) {
+      const task = await this.prisma.mentorshipTask.findFirst({
+        where: { id: dto.taskId, programId },
+        select: { id: true },
+      });
+      if (!task) {
+        throw new BadRequestException(
+          'La tâche ciblée n’appartient pas à ce parcours.',
+        );
+      }
+    }
+
+    const comment = await this.prisma.mentorshipComment.create({
+      data: {
+        programId,
+        goalId: dto.goalId ?? null,
+        taskId: dto.taskId ?? null,
+        authorId: userId,
+        content: dto.content.trim(),
+      },
+      include: {
+        author: { select: { id: true, nom: true, prenom: true, role: true } },
+      },
+    });
+
+    const recipientId =
+      userId === program.mentorId
+        ? program.menteeId
+        : userId === program.menteeId
+          ? program.mentorId
+          : null;
+
+    if (recipientId) {
+      this.emitNotification({
+        userId: recipientId,
+        type: NotificationType.MESSAGE,
+        titre: 'Nouveau commentaire de parcours',
+        message: `${comment.author.prenom} ${comment.author.nom} a ajouté un commentaire sur le parcours "${program.titre}".`,
+        data: { programId, commentId: comment.id },
+      });
+    }
+
+    return comment;
+  }
+
+  async deleteComment(
+    userId: string,
+    userRole: UserRole,
+    programId: string,
+    commentId: string,
+  ) {
+    const program = await this.getAuthorizedProgram(
+      userId,
+      userRole,
+      programId,
+      'participant',
+    );
+
+    const existing = await this.prisma.mentorshipComment.findFirst({
+      where: { id: commentId, programId },
+    });
+    if (!existing) {
+      throw new NotFoundException('Commentaire introuvable dans ce parcours.');
+    }
+
+    if (
+      userRole !== UserRole.ADMIN &&
+      existing.authorId !== userId &&
+      program.mentorId !== userId
+    ) {
+      throw new ForbiddenException(
+        'Vous ne pouvez supprimer que vos propres commentaires.',
+      );
+    }
+
+    await this.prisma.mentorshipComment.delete({ where: { id: commentId } });
+    return { message: 'Commentaire supprimé.' };
   }
 
   /**

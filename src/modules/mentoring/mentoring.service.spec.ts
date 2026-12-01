@@ -42,6 +42,12 @@ describe('MentoringService', () => {
       findFirst: vi.fn(),
       update: vi.fn(),
     },
+    mentorshipComment: {
+      findMany: vi.fn(),
+      findFirst: vi.fn(),
+      create: vi.fn(),
+      delete: vi.fn(),
+    },
     notification: {
       findMany: vi.fn(),
     },
@@ -133,7 +139,7 @@ describe('MentoringService', () => {
       responseMessage: 'Avec plaisir',
     });
 
-    expect(result.program).toEqual({ id: 'prog-1', status: ProgramStatus.ACTIVE });
+    expect('program' in result ? result.program : undefined).toEqual({ id: 'prog-1', status: ProgramStatus.ACTIVE });
     expect(mockEmitter.emit).toHaveBeenCalledOnce();
   });
 
@@ -204,6 +210,47 @@ describe('MentoringService', () => {
         userId: 'mentee-1',
         type: NotificationType.ECHEANCE,
         data: { taskId: 'task-due-2', programId: 'prog-1' },
+      }),
+    );
+  });
+
+  it('adds a program follow-up comment and notifies the other participant (F08)', async () => {
+    mockPrisma.mentorshipProgram.findUnique.mockResolvedValue({
+      id: 'prog-1',
+      titre: 'Parcours Fintech',
+      mentorId: 'mentor-1',
+      menteeId: 'mentee-1',
+    });
+    mockPrisma.mentorshipTask.findFirst.mockResolvedValue({ id: 'task-1' });
+    mockPrisma.mentorshipComment.create.mockResolvedValue({
+      id: 'c-1',
+      programId: 'prog-1',
+      taskId: 'task-1',
+      content: 'Version 1 du business plan livrée',
+      author: {
+        id: 'mentee-1',
+        nom: 'Diop',
+        prenom: 'Aminata',
+        role: UserRole.BENEFICIAIRE,
+      },
+    });
+
+    const created = await service.addComment(
+      'mentee-1',
+      UserRole.BENEFICIAIRE,
+      'prog-1',
+      {
+        taskId: 'task-1',
+        content: 'Version 1 du business plan livrée',
+      },
+    );
+
+    expect(created.id).toBe('c-1');
+    expect(mockEmitter.emit).toHaveBeenCalledWith(
+      'notification.create',
+      expect.objectContaining({
+        userId: 'mentor-1',
+        type: NotificationType.MESSAGE,
       }),
     );
   });

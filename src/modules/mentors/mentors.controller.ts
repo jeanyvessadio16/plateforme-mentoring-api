@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
@@ -18,6 +19,7 @@ import { ApplyMentorDto } from './dto/apply-mentor.dto.js';
 import { FilterMentorsDto } from './dto/filter-mentors.dto.js';
 import { UpdateAvailabilityDto } from './dto/update-availability.dto.js';
 import { UpdateMentorProfileDto } from './dto/update-mentor-profile.dto.js';
+import { UploadMentorCvDto } from './dto/upload-mentor-cv.dto.js';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { Public } from '../../common/decorators/public.decorator.js';
 import { RequireActiveAccount } from '../../common/decorators/require-active-account.decorator.js';
@@ -58,6 +60,25 @@ export class MentorsController {
     @Body() dto: UpdateMentorProfileDto,
   ) {
     return this.mentorsService.updateMyMentorProfile(userId, dto);
+  }
+
+  @Roles(UserRole.MENTOR, UserRole.EXPERT, UserRole.ADMIN)
+  @Post('me/cv')
+  @ApiOperation({ summary: 'F03 - Téléverser ou remplacer mon CV PDF de mentor/expert' })
+  @ApiResponse({ status: 201, description: 'CV PDF mis à jour.' })
+  async uploadMyCv(
+    @CurrentUser('id') userId: string,
+    @Body() dto: UploadMentorCvDto,
+  ) {
+    return this.mentorsService.uploadMyCv(userId, dto.cvBase64);
+  }
+
+  @Roles(UserRole.MENTOR, UserRole.EXPERT, UserRole.ADMIN)
+  @Delete('me/cv')
+  @ApiOperation({ summary: 'F03 - Supprimer mon CV PDF de mentor/expert' })
+  @ApiResponse({ status: 200, description: 'CV supprimé.' })
+  async deleteMyCv(@CurrentUser('id') userId: string) {
+    return this.mentorsService.deleteMyCv(userId);
   }
 
   @Roles(UserRole.MENTOR, UserRole.EXPERT, UserRole.ADMIN)

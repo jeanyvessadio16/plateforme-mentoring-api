@@ -29,6 +29,7 @@ import { UpdateGoalDto } from './dto/update-goal.dto.js';
 import { CreateTaskDto } from './dto/create-task.dto.js';
 import { UpdateTaskDto } from './dto/update-task.dto.js';
 import { CreateResourceDto } from './dto/create-resource.dto.js';
+import { CreateProgramCommentDto } from './dto/create-program-comment.dto.js';
 
 @ApiTags('Mentoring')
 @ApiBearerAuth('JWT-auth')
@@ -170,6 +171,7 @@ export class MentoringController {
     return this.mentoringService.addTask(userId, userRole, programId, dto);
   }
 
+  @RequireActiveAccount()
   @Patch('programs/:id/tasks/:taskId')
   @ApiOperation({ summary: 'F08 - Mettre à jour une tâche et recalculer la progression' })
   async updateTask(
@@ -182,6 +184,7 @@ export class MentoringController {
     return this.mentoringService.updateTask(userId, userRole, programId, taskId, dto);
   }
 
+  @RequireActiveAccount()
   @Delete('programs/:id/tasks/:taskId')
   @ApiOperation({ summary: 'F08 - Supprimer une tâche du parcours' })
   async deleteTask(
@@ -193,6 +196,7 @@ export class MentoringController {
     return this.mentoringService.deleteTask(userId, userRole, programId, taskId);
   }
 
+  @RequireActiveAccount()
   @Post('programs/:id/resources')
   @ApiOperation({ summary: 'F08 - Ajouter une ressource pédagogique au parcours' })
   async addResource(
@@ -204,6 +208,7 @@ export class MentoringController {
     return this.mentoringService.addResource(userId, userRole, programId, dto);
   }
 
+  @RequireActiveAccount()
   @Delete('programs/:id/resources/:resourceId')
   @ApiOperation({ summary: 'F08 - Supprimer une ressource pédagogique du parcours' })
   async deleteResource(
@@ -213,5 +218,39 @@ export class MentoringController {
     @Param('resourceId') resourceId: string,
   ) {
     return this.mentoringService.deleteResource(userId, userRole, programId, resourceId);
+  }
+
+  @Get('programs/:id/comments')
+  @ApiOperation({ summary: 'F08 - Lister les commentaires de suivi d’un parcours' })
+  async listComments(
+    @CurrentUser('id') userId: string,
+    @CurrentUser('role') userRole: UserRole,
+    @Param('id') programId: string,
+  ) {
+    return this.mentoringService.listComments(userId, userRole, programId);
+  }
+
+  @RequireActiveAccount()
+  @Post('programs/:id/comments')
+  @ApiOperation({ summary: 'F08 - Ajouter un commentaire sur le parcours, un objectif ou une tâche' })
+  async addComment(
+    @CurrentUser('id') userId: string,
+    @CurrentUser('role') userRole: UserRole,
+    @Param('id') programId: string,
+    @Body() dto: CreateProgramCommentDto,
+  ) {
+    return this.mentoringService.addComment(userId, userRole, programId, dto);
+  }
+
+  @RequireActiveAccount()
+  @Delete('programs/:id/comments/:commentId')
+  @ApiOperation({ summary: 'F08 - Supprimer un commentaire du parcours' })
+  async deleteComment(
+    @CurrentUser('id') userId: string,
+    @CurrentUser('role') userRole: UserRole,
+    @Param('id') programId: string,
+    @Param('commentId') commentId: string,
+  ) {
+    return this.mentoringService.deleteComment(userId, userRole, programId, commentId);
   }
 }

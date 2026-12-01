@@ -105,6 +105,22 @@ export class UpdateMentorProfileDto {
   @IsOptional()
   linkedinUrl?: string;
 
+  @ApiPropertyOptional({ description: 'URL du CV externe (ou null / vide pour retirer)' })
+  @ValidateIf((_, v) => v !== null && v !== undefined && v !== '')
+  @IsString()
+  @IsUrl(
+    { protocols: ['http', 'https'], require_protocol: true },
+    { message: 'URL de CV invalide (http ou https requis).' },
+  )
+  @IsOptional()
+  cvUrl?: string | null;
+
+  @ApiPropertyOptional({ description: 'Nouveau CV PDF encodé en Base64 (<= 5 Mo)' })
+  @IsString()
+  @MaxLength(8000000)
+  @IsOptional()
+  cvBase64?: string;
+
   @ApiPropertyOptional({ description: 'Références professionnelles' })
   @IsString()
   @MaxLength(1000)

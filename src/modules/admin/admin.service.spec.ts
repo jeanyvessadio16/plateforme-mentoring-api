@@ -31,7 +31,7 @@ describe('AdminService', () => {
     mentorshipSession: { count: vi.fn(), aggregate: vi.fn() },
     masterclass: { count: vi.fn() },
     masterclassRegistration: { count: vi.fn() },
-    opportunity: { count: vi.fn() },
+    opportunity: { count: vi.fn(), findMany: vi.fn() },
     report: { count: vi.fn(), findMany: vi.fn() },
     matchingWeightConfig: { findFirst: vi.fn(), update: vi.fn(), create: vi.fn() },
   };
@@ -234,5 +234,41 @@ describe('AdminService', () => {
     await expect(
       service.updateUserRole('admin-1', 'admin-1', UserRole.BENEFICIAIRE),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('includes enterprisesCount and trainingOpportunitiesCount in F17 stats KPIs', async () => {
+    mockPrisma.user.findMany.mockResolvedValue([
+      {
+        role: UserRole.PARTENAIRE,
+        statutCompte: AccountStatus.ACTIVE,
+        sexe: null,
+        milieuResidence: null,
+        situationHandicap: false,
+        pays: 'Sénégal',
+        age: null,
+        createdAt: new Date(),
+      },
+    ]);
+    mockPrisma.userProfile.count.mockResolvedValue(1);
+    mockPrisma.mentorProfile.count.mockResolvedValue(1);
+    mockPrisma.user.count.mockResolvedValue(0);
+    mockPrisma.matchingResult.count.mockResolvedValue(2);
+    mockPrisma.mentorshipRequest.count.mockResolvedValue(1);
+    mockPrisma.mentorshipProgram.count.mockResolvedValue(1);
+    mockPrisma.mentorshipSession.count.mockResolvedValue(1);
+    mockPrisma.mentorshipSession.aggregate.mockResolvedValue({ _avg: { rating: 4.5 } });
+    mockPrisma.masterclass.count.mockResolvedValue(2);
+    mockPrisma.masterclassRegistration.count.mockResolvedValue(10);
+    mockPrisma.opportunity.count.mockResolvedValue(3);
+    mockPrisma.opportunity.findMany.mockResolvedValue([
+      { organisation: 'Sonatel' },
+      { organisation: 'Wave' },
+    ]);
+    mockPrisma.report.count.mockResolvedValue(0);
+
+    const stats = await service.getStats();
+    expect(stats.kpis.enterprisesCount).toBe(2);
+    expect(stats.kpis.activePartnersCount).toBe(1);
+    expect(stats.kpis.trainingOpportunitiesCount).toBe(3);
   });
 });

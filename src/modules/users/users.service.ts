@@ -841,15 +841,32 @@ export class UsersService {
         mentorshipRequestsSent: true,
         mentorshipRequestsReceived: true,
         programsAsMentee: {
-          include: { goals: true, tasks: true, resources: true },
+          include: { goals: true, tasks: true, resources: true, comments: true },
         },
         programsAsMentor: {
-          include: { goals: true, tasks: true, resources: true },
+          include: { goals: true, tasks: true, resources: true, comments: true },
         },
+        programComments: true,
+        availabilitySlots: true,
         sessionsAsMentee: true,
         sessionsAsMentor: true,
+        messagesSent: {
+          include: { attachments: true },
+        },
         masterclassRegistrations: {
-          include: { masterclass: true },
+          include: {
+            masterclass: {
+              select: {
+                id: true,
+                titre: true,
+                intervenant: true,
+                categorie: true,
+                dateSession: true,
+                duree: true,
+                statut: true,
+              },
+            },
+          },
         },
         favoriteOpportunities: {
           include: { opportunity: true },
@@ -864,6 +881,7 @@ export class UsersService {
           },
         },
         notifications: true,
+        reportsMade: true,
       },
     });
 

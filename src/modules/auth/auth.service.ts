@@ -667,6 +667,8 @@ export class AuthService {
       );
     }
 
+    revokeAllUserTokensNow(supabaseUid);
+
     return { message: 'Votre mot de passe a été réinitialisé avec succès.' };
   }
 

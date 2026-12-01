@@ -574,8 +574,23 @@ export class SessionsService {
     return session;
   }
 
+  private stripParticipantEmails<T extends { mentor?: { email?: string; [k: string]: unknown } | null; mentee?: { email?: string; [k: string]: unknown } | null }>(session: T) {
+    const safeMentor = session.mentor
+      ? (({ email: _e, ...rest }) => rest)(session.mentor)
+      : session.mentor;
+    const safeMentee = session.mentee
+      ? (({ email: _e, ...rest }) => rest)(session.mentee)
+      : session.mentee;
+    return {
+      ...session,
+      mentor: safeMentor,
+      mentee: safeMentee,
+    };
+  }
+
   async getSessionById(userId: string, userRole: UserRole, sessionId: string) {
-    return this.getAuthorizedSession(userId, userRole, sessionId);
+    const session = await this.getAuthorizedSession(userId, userRole, sessionId);
+    return this.stripParticipantEmails(session);
   }
 
   async rescheduleSession(
@@ -833,7 +848,8 @@ export class SessionsService {
         );
       }
 
-      return this.getAuthorizedSession(userId, userRole, sessionId);
+      const refreshed = await this.getAuthorizedSession(userId, userRole, sessionId);
+      return this.stripParticipantEmails(refreshed);
     }
 
     const syncRes = await this.googleCalendarService.syncSessionCreation({
@@ -858,7 +874,8 @@ export class SessionsService {
       );
     }
 
-    return this.getAuthorizedSession(userId, userRole, sessionId);
+    const refreshed = await this.getAuthorizedSession(userId, userRole, sessionId);
+    return this.stripParticipantEmails(refreshed);
   }
 
   async submitFeedback(

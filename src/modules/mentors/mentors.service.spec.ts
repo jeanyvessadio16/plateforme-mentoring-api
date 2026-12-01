@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Test, TestingModule } from '@nestjs/testing';
 import { MentorsService } from './mentors.service.js';
 import { PrismaService } from '../../core/database/prisma.service.js';
-import { AccountStatus } from '../../generated/prisma/client.js';
+import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import { AccountStatus, MentorshipType } from '../../generated/prisma/client.js';
 
 describe('MentorsService', () => {
   let service: MentorsService;
@@ -12,11 +13,19 @@ describe('MentorsService', () => {
       count: vi.fn(),
       findMany: vi.fn(),
       findUnique: vi.fn(),
+      update: vi.fn(),
+      upsert: vi.fn(),
     },
     user: {
       findUnique: vi.fn(),
       update: vi.fn(),
     },
+  };
+
+  const mockSupabase = {
+    uploadValidatedPrivatePdf: vi.fn(),
+    removeOwnedPrivateDocumentBestEffort: vi.fn(),
+    createSignedUrl: vi.fn(),
   };
 
   beforeEach(async () => {
@@ -25,6 +34,7 @@ describe('MentorsService', () => {
       providers: [
         MentorsService,
         { provide: PrismaService, useValue: mockPrisma },
+        { provide: SupabaseService, useValue: mockSupabase },
       ],
     }).compile();
 
@@ -83,5 +93,41 @@ describe('MentorsService', () => {
     expect(mockPrisma.mentorProfile.count).toHaveBeenCalledOnce();
     expect(res.meta.total).toBe(1);
     expect(res.data).toHaveLength(1);
+  });
+
+  it('includes LES_DEUX mentors when filtering INDIVIDUEL and uploads/replaces CV PDF (F03/F06)', async () => {
+    mockPrisma.mentorProfile.count.mockResolvedValue(1);
+    mockPrisma.mentorProfile.findMany.mockResolvedValue([{ id: 'mp-both' }]);
+
+    await service.findMentors({
+      typesMentoring: MentorshipType.INDIVIDUEL,
+      page: 1,
+      limit: 10,
+    });
+
+    const whereArg = mockPrisma.mentorProfile.count.mock.calls[0][0].where;
+    expect(whereArg.typesMentoring).toEqual({
+      in: [MentorshipType.INDIVIDUEL, MentorshipType.LES_DEUX],
+    });
+
+    mockPrisma.mentorProfile.findUnique.mockResolvedValue({
+      id: 'mp-1',
+      userId: 'u-1',
+      cvUrl: 'cvs/u-1/old.pdf',
+    });
+    mockSupabase.uploadValidatedPrivatePdf.mockResolvedValue('cvs/u-1/new.pdf');
+    mockPrisma.mentorProfile.update.mockResolvedValue({
+      id: 'mp-1',
+      cvUrl: 'cvs/u-1/new.pdf',
+    });
+    mockSupabase.createSignedUrl.mockResolvedValue('https://signed.example.com/cv');
+
+    const uploaded = await service.uploadMyCv('u-1', 'JVBERi0xLjQK');
+    expect(uploaded.cvUrl).toBe('cvs/u-1/new.pdf');
+    expect(uploaded.signedCvUrl).toBe('https://signed.example.com/cv');
+    expect(mockSupabase.removeOwnedPrivateDocumentBestEffort).toHaveBeenCalledWith(
+      'cvs/u-1/old.pdf',
+      'cvs/u-1',
+    );
   });
 });

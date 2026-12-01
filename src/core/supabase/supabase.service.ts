@@ -4,7 +4,9 @@ import { ConfigService } from '@nestjs/config';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
 export const PUBLIC_IMAGES_BUCKET = 'plateforme-images';
+export const PRIVATE_DOCUMENTS_BUCKET = 'mentor-documents';
 const MAX_PUBLIC_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_PRIVATE_PDF_BYTES = 5 * 1024 * 1024;
 
 const NOOP_AUTH_STORAGE = {
   getItem: () => null,
@@ -359,5 +361,94 @@ export class SupabaseService {
     }
 
     await this.removeFile(PUBLIC_IMAGES_BUCKET, relativePath);
+  }
+
+  /**
+   * Valide les octets magiques (%PDF-, <= 5 Mo) et téléverse le document PDF dans `mentor-documents`
+   */
+  async uploadValidatedPrivatePdf(
+    base64Data: string,
+    folderPrefix: string,
+  ): Promise<string> {
+    const cleaned = base64Data
+      .replace(/^data:application\/pdf;base64,/i, '')
+      .trim();
+    if (!cleaned) {
+      throw new BadRequestException('Le document PDF sélectionné est vide.');
+    }
+
+    const buffer = Buffer.from(cleaned, 'base64');
+    if (buffer.length < 5) {
+      throw new BadRequestException('Le document PDF sélectionné est vide ou invalide.');
+    }
+    if (buffer.length > MAX_PRIVATE_PDF_BYTES) {
+      throw new BadRequestException('Le CV PDF ne doit pas dépasser 5 Mo.');
+    }
+
+    const isPdf =
+      buffer[0] === 0x25 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x44 &&
+      buffer[3] === 0x46 &&
+      buffer[4] === 0x2d;
+    if (!isPdf) {
+      throw new BadRequestException(
+        'Format non supporté. Veuillez téléverser un document PDF valide.',
+      );
+    }
+
+    const safePrefix = folderPrefix.replace(/^\/+|\/+$/g, '');
+    const storagePath = `${safePrefix}/cv-${randomUUID()}.pdf`;
+    return this.uploadPrivateFile(
+      PRIVATE_DOCUMENTS_BUCKET,
+      storagePath,
+      buffer,
+      'application/pdf',
+    );
+  }
+
+  /**
+   * Supprime best-effort un document privé dans `mentor-documents` uniquement s'il appartient au préfixe autorisé
+   */
+  async removeOwnedPrivateDocumentBestEffort(
+    storedPathOrUrl: string | null | undefined,
+    allowedPrefix: string,
+  ): Promise<void> {
+    if (!storedPathOrUrl) {
+      return;
+    }
+
+    let candidatePath = storedPathOrUrl.trim();
+    if (/^https?:\/\//i.test(candidatePath)) {
+      const supabaseUrl = this.getSupabaseUrl()?.replace(/\/+$/, '');
+      if (!supabaseUrl) {
+        return;
+      }
+      const markers = [
+        `${supabaseUrl}/storage/v1/object/sign/${PRIVATE_DOCUMENTS_BUCKET}/`,
+        `${supabaseUrl}/storage/v1/object/authenticated/${PRIVATE_DOCUMENTS_BUCKET}/`,
+        `${supabaseUrl}/storage/v1/object/public/${PRIVATE_DOCUMENTS_BUCKET}/`,
+      ];
+      const matchedMarker = markers.find((m) => candidatePath.startsWith(m));
+      if (!matchedMarker) {
+        return;
+      }
+      candidatePath = decodeURIComponent(
+        candidatePath.slice(matchedMarker.length).split('?')[0],
+      );
+    }
+
+    const relativePath = candidatePath.replace(/^\/+/, '');
+    const normalizedAllowed = allowedPrefix.replace(/^\/+|\/+$/g, '') + '/';
+
+    if (
+      !relativePath ||
+      relativePath.split('/').includes('..') ||
+      !relativePath.startsWith(normalizedAllowed)
+    ) {
+      return;
+    }
+
+    await this.removeFile(PRIVATE_DOCUMENTS_BUCKET, relativePath);
   }
 }

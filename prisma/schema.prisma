@@ -177,6 +177,7 @@ model User {
   conversations1             Conversation[]            @relation("Conversations1")
   conversations2             Conversation[]            @relation("Conversations2")
   messagesSent               Message[]
+  programComments            MentorshipComment[]       @relation("ProgramCommentsAuthored")
   masterclassRegistrations   MasterclassRegistration[]
   masterclassesCreated       Masterclass[]             @relation("CreatedMasterclasses")
   favoriteOpportunities      OpportunityFavorite[]
@@ -347,6 +348,7 @@ model MentorshipProgram {
   goals     MentorshipGoal[]
   tasks     MentorshipTask[]
   resources MentorshipResource[]
+  comments  MentorshipComment[]
   sessions  MentorshipSession[]
 
   @@index([mentorId, status])
@@ -365,7 +367,8 @@ model MentorshipGoal {
   createdAt   DateTime          @default(now())
   updatedAt   DateTime          @updatedAt
 
-  tasks MentorshipTask[]
+  tasks    MentorshipTask[]
+  comments MentorshipComment[]
 
   @@index([programId])
 }
@@ -384,6 +387,8 @@ model MentorshipTask {
   createdAt   DateTime          @default(now())
   updatedAt   DateTime          @updatedAt
 
+  comments MentorshipComment[]
+
   @@index([programId, status])
   @@index([goalId])
 }
@@ -398,6 +403,26 @@ model MentorshipResource {
   createdAt DateTime          @default(now())
 
   @@index([programId])
+}
+
+model MentorshipComment {
+  id        String            @id @default(uuid())
+  programId String
+  program   MentorshipProgram @relation(fields: [programId], references: [id], onDelete: Cascade)
+  goalId    String?
+  goal      MentorshipGoal?   @relation(fields: [goalId], references: [id], onDelete: SetNull)
+  taskId    String?
+  task      MentorshipTask?   @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  authorId  String
+  author    User              @relation("ProgramCommentsAuthored", fields: [authorId], references: [id], onDelete: Cascade)
+  content   String
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+
+  @@index([programId, createdAt])
+  @@index([goalId])
+  @@index([taskId])
+  @@index([authorId])
 }
 
 // ==========================================
@@ -546,10 +571,23 @@ model Masterclass {
   updatedAt       DateTime          @updatedAt
 
   registrations MasterclassRegistration[]
+  resources     MasterclassResource[]
 
   @@index([dateSession, statut])
   @@index([categorie])
   @@index([createdById])
+}
+
+model MasterclassResource {
+  id            String       @id @default(uuid())
+  masterclassId String
+  masterclass   Masterclass  @relation(fields: [masterclassId], references: [id], onDelete: Cascade)
+  titre         String
+  type          ResourceType @default(DOCUMENT)
+  url           String
+  createdAt     DateTime     @default(now())
+
+  @@index([masterclassId])
 }
 
 model MasterclassRegistration {

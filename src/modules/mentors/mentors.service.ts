@@ -1,9 +1,15 @@
 import {
+  BadRequestException,
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service.js';
+import {
+  PRIVATE_DOCUMENTS_BUCKET,
+  SupabaseService,
+} from '../../core/supabase/supabase.service.js';
 import { ApplyMentorDto } from './dto/apply-mentor.dto.js';
 import { FilterMentorsDto } from './dto/filter-mentors.dto.js';
 import { UpdateMentorProfileDto } from './dto/update-mentor-profile.dto.js';
@@ -43,11 +49,41 @@ export class MentorsService {
         pays: true,
         role: true,
         statutCompte: true,
+        profile: {
+          select: {
+            ville: true,
+          },
+        },
       },
     },
   };
 
-  constructor(private readonly prisma: PrismaService) { }
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly supabaseService?: SupabaseService,
+  ) { }
+
+  private async resolveNextCvPath(
+    userId: string,
+    cvBase64?: string,
+    cvUrl?: string | null,
+  ): Promise<string | null | undefined> {
+    if (cvBase64?.trim()) {
+      if (!this.supabaseService) {
+        throw new BadRequestException(
+          'Le service de stockage des documents est indisponible.',
+        );
+      }
+      return this.supabaseService.uploadValidatedPrivatePdf(
+        cvBase64,
+        `cvs/${userId}`,
+      );
+    }
+    if (cvUrl !== undefined) {
+      return cvUrl?.trim() || null;
+    }
+    return undefined;
+  }
 
   /**
    * Soumission ou mise à jour d'une candidature mentor (F03)
@@ -68,6 +104,12 @@ export class MentorsService {
       );
     }
 
+    const nextCvUrl = await this.resolveNextCvPath(
+      userId,
+      dto.cvBase64,
+      dto.cvUrl,
+    );
+
     // Création ou mise à jour du profil mentor (toujours soumis à validation administrative)
     const mentorProfile = await this.prisma.mentorProfile.upsert({
       where: { userId },
@@ -84,6 +126,7 @@ export class MentorsService {
         disponibilites: dto.disponibilites,
         biographie: dto.biographie,
         photoUrl: dto.photoUrl,
+        cvUrl: nextCvUrl ?? null,
         linkedinUrl: dto.linkedinUrl,
         references: dto.references,
         statutValidation: AccountStatus.PENDING,
@@ -101,12 +144,25 @@ export class MentorsService {
         disponibilites: dto.disponibilites,
         biographie: dto.biographie,
         photoUrl: dto.photoUrl,
+        ...(nextCvUrl !== undefined ? { cvUrl: nextCvUrl } : {}),
         linkedinUrl: dto.linkedinUrl,
         references: dto.references,
         statutValidation: AccountStatus.PENDING,
         isAvailable: false,
       },
     });
+
+    if (
+      nextCvUrl !== undefined &&
+      user.mentorProfile?.cvUrl &&
+      user.mentorProfile.cvUrl !== nextCvUrl &&
+      this.supabaseService
+    ) {
+      await this.supabaseService.removeOwnedPrivateDocumentBestEffort(
+        user.mentorProfile.cvUrl,
+        `cvs/${userId}`,
+      );
+    }
 
     // Mettre à jour le rôle de l'utilisateur en MENTOR si ce n'est pas déjà le cas
     if (user.role !== UserRole.MENTOR && user.role !== UserRole.ADMIN) {
@@ -149,7 +205,23 @@ export class MentorsService {
       throw new NotFoundException('Profil mentor non trouvé pour cet utilisateur.');
     }
 
-    return mentorProfile;
+    let signedCvUrl: string | null = null;
+    if (mentorProfile.cvUrl && this.supabaseService) {
+      if (/^https?:\/\//i.test(mentorProfile.cvUrl)) {
+        signedCvUrl = mentorProfile.cvUrl;
+      } else {
+        signedCvUrl = await this.supabaseService.createSignedUrl(
+          PRIVATE_DOCUMENTS_BUCKET,
+          mentorProfile.cvUrl,
+          3600,
+        );
+      }
+    }
+
+    return {
+      ...mentorProfile,
+      signedCvUrl,
+    };
   }
 
   /**
@@ -178,6 +250,12 @@ export class MentorsService {
       where: { userId },
     });
 
+    const nextCvUrl = await this.resolveNextCvPath(
+      userId,
+      dto.cvBase64,
+      dto.cvUrl,
+    );
+
     if (!existing) {
       return this.prisma.mentorProfile.create({
         data: {
@@ -193,6 +271,7 @@ export class MentorsService {
           disponibilites: dto.disponibilites ?? null,
           biographie: dto.biographie ?? '',
           photoUrl: dto.photoUrl ?? null,
+          cvUrl: nextCvUrl ?? null,
           linkedinUrl: dto.linkedinUrl ?? null,
           references: dto.references ?? null,
           statutValidation: AccountStatus.PENDING,
@@ -201,7 +280,7 @@ export class MentorsService {
       });
     }
 
-    return this.prisma.mentorProfile.update({
+    const updated = await this.prisma.mentorProfile.update({
       where: { userId },
       data: {
         ...(dto.fonction !== undefined ? { fonction: dto.fonction } : {}),
@@ -223,10 +302,94 @@ export class MentorsService {
           : {}),
         ...(dto.biographie !== undefined ? { biographie: dto.biographie } : {}),
         ...(dto.photoUrl !== undefined ? { photoUrl: dto.photoUrl } : {}),
+        ...(nextCvUrl !== undefined ? { cvUrl: nextCvUrl } : {}),
         ...(dto.linkedinUrl !== undefined ? { linkedinUrl: dto.linkedinUrl } : {}),
         ...(dto.references !== undefined ? { references: dto.references } : {}),
       },
     });
+
+    if (
+      nextCvUrl !== undefined &&
+      existing.cvUrl &&
+      existing.cvUrl !== nextCvUrl &&
+      this.supabaseService
+    ) {
+      await this.supabaseService.removeOwnedPrivateDocumentBestEffort(
+        existing.cvUrl,
+        `cvs/${userId}`,
+      );
+    }
+
+    return updated;
+  }
+
+  async uploadMyCv(userId: string, cvBase64: string) {
+    if (!this.supabaseService) {
+      throw new BadRequestException(
+        'Le service de stockage des documents est indisponible.',
+      );
+    }
+
+    const existing = await this.prisma.mentorProfile.findUnique({
+      where: { userId },
+    });
+    if (!existing) {
+      throw new NotFoundException(
+        'Veuillez d’abord initialiser votre profil mentor ou expert.',
+      );
+    }
+
+    const storagePath = await this.supabaseService.uploadValidatedPrivatePdf(
+      cvBase64,
+      `cvs/${userId}`,
+    );
+
+    const updated = await this.prisma.mentorProfile.update({
+      where: { userId },
+      data: { cvUrl: storagePath },
+    });
+
+    if (existing.cvUrl && existing.cvUrl !== storagePath) {
+      await this.supabaseService.removeOwnedPrivateDocumentBestEffort(
+        existing.cvUrl,
+        `cvs/${userId}`,
+      );
+    }
+
+    const signedCvUrl = await this.supabaseService.createSignedUrl(
+      PRIVATE_DOCUMENTS_BUCKET,
+      storagePath,
+      3600,
+    );
+
+    return {
+      message: 'CV PDF téléversé avec succès.',
+      cvUrl: updated.cvUrl,
+      signedCvUrl,
+    };
+  }
+
+  async deleteMyCv(userId: string) {
+    const existing = await this.prisma.mentorProfile.findUnique({
+      where: { userId },
+    });
+    if (!existing) {
+      throw new NotFoundException('Profil mentor non trouvé.');
+    }
+
+    if (existing.cvUrl && this.supabaseService) {
+      await this.supabaseService.removeOwnedPrivateDocumentBestEffort(
+        existing.cvUrl,
+        `cvs/${userId}`,
+      );
+    }
+
+    await this.prisma.mentorProfile.update({
+      where: { userId },
+      data: { cvUrl: null },
+    });
+
+    return { message: 'CV supprimé avec succès.' };
   }
 
   private normalizeLanguage(lang: string): string {
@@ -270,7 +433,10 @@ export class MentorsService {
     };
 
     if (filter.typesMentoring) {
-      where.typesMentoring = filter.typesMentoring;
+      where.typesMentoring =
+        filter.typesMentoring === MentorshipType.LES_DEUX
+          ? MentorshipType.LES_DEUX
+          : { in: [filter.typesMentoring, MentorshipType.LES_DEUX] };
     }
 
     if (filter.pays) {

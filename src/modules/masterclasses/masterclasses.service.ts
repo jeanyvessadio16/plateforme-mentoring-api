@@ -14,6 +14,7 @@ import {
   AccountStatus,
   MasterclassStatus,
   NotificationType,
+  ResourceType,
   UserRole,
   type Prisma,
 } from '../../generated/prisma/client.js';
@@ -24,6 +25,7 @@ import {
 import type { CreateMasterclassDto } from './dto/create-masterclass.dto.js';
 import type { UpdateMasterclassDto } from './dto/update-masterclass.dto.js';
 import type { FilterMasterclassesDto } from './dto/filter-masterclasses.dto.js';
+import type { CreateMasterclassResourceDto } from './dto/create-masterclass-resource.dto.js';
 
 @Injectable()
 export class MasterclassesService {
@@ -42,7 +44,7 @@ export class MasterclassesService {
     createdAt: true,
     updatedAt: true,
     _count: {
-      select: { registrations: true },
+      select: { registrations: true, resources: true },
     },
   };
 
@@ -127,6 +129,9 @@ export class MasterclassesService {
         statut: true,
         lienLive: true,
         lienReplay: true,
+        resources: {
+          orderBy: { createdAt: 'asc' },
+        },
       },
     });
 
@@ -252,7 +257,8 @@ export class MasterclassesService {
     const data = await this.prisma.masterclass.findMany({
       where,
       include: {
-        _count: { select: { registrations: true } },
+        resources: { orderBy: { createdAt: 'asc' } },
+        _count: { select: { registrations: true, resources: true } },
       },
       orderBy: { dateSession: 'asc' },
       take: 100,
@@ -501,5 +507,71 @@ export class MasterclassesService {
       },
       data: { attended },
     });
+  }
+
+  async listResources(
+    masterclassId: string,
+    userId: string,
+    userRole: UserRole,
+    statutCompte: AccountStatus = AccountStatus.ACTIVE,
+  ) {
+    const access = await this.getAccessLinks(
+      masterclassId,
+      userId,
+      userRole,
+      statutCompte,
+    );
+    return access.resources ?? [];
+  }
+
+  async addResource(
+    masterclassId: string,
+    dto: CreateMasterclassResourceDto,
+    actor?: { id: string; role: UserRole },
+  ) {
+    const existing = await this.prisma.masterclass.findUnique({
+      where: { id: masterclassId },
+      select: { id: true, createdById: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('Masterclass introuvable.');
+    }
+    this.assertCanManageMasterclass(existing, actor);
+
+    return this.prisma.masterclassResource.create({
+      data: {
+        masterclassId,
+        titre: dto.titre.trim(),
+        type: dto.type ?? ResourceType.DOCUMENT,
+        url: dto.url.trim(),
+      },
+    });
+  }
+
+  async removeResource(
+    masterclassId: string,
+    resourceId: string,
+    actor?: { id: string; role: UserRole },
+  ) {
+    const existing = await this.prisma.masterclass.findUnique({
+      where: { id: masterclassId },
+      select: { id: true, createdById: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('Masterclass introuvable.');
+    }
+    this.assertCanManageMasterclass(existing, actor);
+
+    const resource = await this.prisma.masterclassResource.findFirst({
+      where: { id: resourceId, masterclassId },
+    });
+    if (!resource) {
+      throw new NotFoundException(
+        'Ressource pédagogique introuvable pour cette masterclass.',
+      );
+    }
+
+    await this.prisma.masterclassResource.delete({ where: { id: resourceId } });
+    return { message: 'Ressource pédagogique supprimée.' };
   }
 }
