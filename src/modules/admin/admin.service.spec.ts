@@ -154,6 +154,38 @@ describe('AdminService', () => {
 
     expect(pdf.contentType).toBe('application/pdf');
     expect(pdf.buffer.subarray(0, 4).toString('utf-8')).toBe('%PDF');
+
+    const xlsx = await service.exportImpactReport('xlsx');
+    expect(xlsx.contentType).toContain('spreadsheetml.sheet');
+    expect(xlsx.buffer.subarray(0, 2).toString('utf-8')).toBe('PK');
+  });
+
+  it('generates branded Excel and PDF tables for user directory export', async () => {
+    mockPrisma.user.findMany.mockResolvedValue([
+      {
+        id: 'u1',
+        email: 'awa@example.com',
+        telephone: '+221770000000',
+        nom: 'Diallo',
+        prenom: 'Awa',
+        role: UserRole.MENTOR,
+        statutCompte: AccountStatus.ACTIVE,
+        pays: 'Sénégal',
+        age: 31,
+        sexe: 'FEMME',
+        milieuResidence: 'URBAIN',
+        situationHandicap: false,
+        createdAt: new Date('2026-03-15T10:30:00.000Z'),
+      },
+    ]);
+
+    const xlsx = await service.exportUsers('xlsx');
+    expect(xlsx.contentType).toContain('spreadsheetml.sheet');
+    expect(xlsx.buffer.subarray(0, 2).toString('utf-8')).toBe('PK');
+
+    const pdf = await service.exportUsers('pdf');
+    expect(pdf.contentType).toBe('application/pdf');
+    expect(pdf.buffer.subarray(0, 4).toString('utf-8')).toBe('%PDF');
   });
 
   it('sets PENDING status for MENTOR, EXPERT, and PARTENAIRE during syncAuthUsers', async () => {

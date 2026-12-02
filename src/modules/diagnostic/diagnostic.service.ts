@@ -33,6 +33,24 @@ export class DiagnosticService {
       throw new NotFoundException('Utilisateur introuvable.');
     }
 
+    const normalizedContraintes = (dto.contraintes || [])
+      .map((item) => item.trim())
+      .filter(Boolean);
+
+    const profilBesoin = {
+      situation: dto.situation,
+      objectifPrincipal: dto.objectifPrincipal,
+      domaine: dto.domaine,
+      niveau: dto.niveau,
+      secteur: dto.secteur,
+      competences: dto.competences,
+      besoins: dto.besoins,
+      contraintes: normalizedContraintes,
+      disponibilite: dto.disponibilite,
+      typeAccompagnement: dto.typeAccompagnement,
+      preferenceMentoring: dto.preferenceMentoring,
+    };
+
     // 1. Enregistrement ou mise à jour du diagnostic
     const diagnostic = await this.prisma.diagnostic.upsert({
       where: { userId },
@@ -46,17 +64,11 @@ export class DiagnosticService {
         competences: dto.competences,
         besoins: dto.besoins,
         secteur: dto.secteur,
-        contraintes: dto.contraintes || [],
+        contraintes: normalizedContraintes,
         disponibilite: dto.disponibilite,
         preferenceMentoring: dto.preferenceMentoring,
         isCompleted: true,
-        profilBesoin: {
-          niveau: dto.niveau,
-          secteur: dto.secteur,
-          competences: dto.competences,
-          besoins: dto.besoins,
-          typeAccompagnement: dto.typeAccompagnement,
-        },
+        profilBesoin,
       },
       update: {
         situation: dto.situation,
@@ -67,17 +79,11 @@ export class DiagnosticService {
         competences: dto.competences,
         besoins: dto.besoins,
         secteur: dto.secteur,
-        contraintes: dto.contraintes || [],
+        contraintes: normalizedContraintes,
         disponibilite: dto.disponibilite,
         preferenceMentoring: dto.preferenceMentoring,
         isCompleted: true,
-        profilBesoin: {
-          niveau: dto.niveau,
-          secteur: dto.secteur,
-          competences: dto.competences,
-          besoins: dto.besoins,
-          typeAccompagnement: dto.typeAccompagnement,
-        },
+        profilBesoin,
         updatedAt: new Date(),
       },
     });

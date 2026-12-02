@@ -118,6 +118,15 @@ describe('OpportunitiesService', () => {
     );
   });
 
+  it('handles transient connection timeouts gracefully in cron without crashing Scheduler', async () => {
+    mockPrisma.opportunity.updateMany.mockRejectedValue(
+      new Error('Connection terminated due to connection timeout'),
+    );
+
+    await expect(service.archiveExpiredOpportunities()).resolves.toBe(0);
+    expect(mockPrisma.opportunity.updateMany).toHaveBeenCalledTimes(2);
+  });
+
   it('prevents a partner from updating or deleting another partner opportunity', async () => {
     mockPrisma.opportunity.findUnique.mockResolvedValue({
       id: 'opp-other',

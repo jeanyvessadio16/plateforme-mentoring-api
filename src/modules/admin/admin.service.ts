@@ -6,8 +6,6 @@ import {
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { stringify } from 'csv-stringify/sync';
-import ExcelJS from 'exceljs';
-import PDFDocument from 'pdfkit';
 import { PrismaService } from '../../core/database/prisma.service.js';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import {
@@ -33,6 +31,16 @@ import {
   type CreateNotificationEvent,
 } from '../notifications/notifications.service.js';
 import { UsersService } from '../users/users.service.js';
+import {
+  buildBrandedExcelBuffer,
+  buildBrandedPdfBuffer,
+  formatFrenchDateTime,
+  formatGenderFr,
+  formatResidenceFr,
+  formatRoleFr,
+  formatStatusFr,
+} from './acceent-report.builder.js';
+import type { ExportQueryDto } from './dto/export-query.dto.js';
 import type { ListAdminUsersDto } from './dto/list-admin-users.dto.js';
 import type { UpdateUserStatusDto } from './dto/update-user-status.dto.js';
 import type { UpdateMatchingWeightsDto } from './dto/update-matching-weights.dto.js';
@@ -97,27 +105,13 @@ export class AdminService {
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     const now = new Date();
 
+    // Exécution par vagues bornées (5 requêtes max par vague) pour ne jamais saturer le pooler Supabase
     const [
       users,
       completedProfilesCount,
       activeMentorsCount,
       pendingValidationsCount,
       totalMatchesCount,
-      totalRequestsCount,
-      pendingRequestsCount,
-      activeProgramsCount,
-      completedProgramsCount,
-      totalSessionsCount,
-      completedSessionsCount,
-      ratingAggregate,
-      masterclassesCount,
-      masterclassRegistrationsCount,
-      totalOpportunitiesCount,
-      activeOpportunitiesCount,
-      employmentStageOpportunitiesCount,
-      trainingOpportunitiesCount,
-      distinctOpportunityOrganisations,
-      pendingReportsCount,
     ] = await Promise.all([
       this.prisma.user.findMany({
         select: {
@@ -149,11 +143,29 @@ export class AdminService {
         },
       }),
       this.prisma.matchingResult.count(),
+    ]);
+
+    const [
+      totalRequestsCount,
+      pendingRequestsCount,
+      activeProgramsCount,
+      completedProgramsCount,
+      totalSessionsCount,
+    ] = await Promise.all([
       this.prisma.mentorshipRequest.count(),
       this.prisma.mentorshipRequest.count({ where: { status: RequestStatus.PENDING } }),
       this.prisma.mentorshipProgram.count({ where: { status: ProgramStatus.ACTIVE } }),
       this.prisma.mentorshipProgram.count({ where: { status: ProgramStatus.COMPLETED } }),
       this.prisma.mentorshipSession.count(),
+    ]);
+
+    const [
+      completedSessionsCount,
+      ratingAggregate,
+      masterclassesCount,
+      masterclassRegistrationsCount,
+      totalOpportunitiesCount,
+    ] = await Promise.all([
       this.prisma.mentorshipSession.count({ where: { status: SessionStatus.COMPLETED } }),
       this.prisma.mentorshipSession.aggregate({
         _avg: { rating: true },
@@ -162,6 +174,15 @@ export class AdminService {
       this.prisma.masterclass.count(),
       this.prisma.masterclassRegistration.count(),
       this.prisma.opportunity.count(),
+    ]);
+
+    const [
+      activeOpportunitiesCount,
+      employmentStageOpportunitiesCount,
+      trainingOpportunitiesCount,
+      distinctOpportunityOrganisations,
+      pendingReportsCount,
+    ] = await Promise.all([
       this.prisma.opportunity.count({
         where: { status: OpportunityStatus.ACTIVE, dateExpiration: { gte: now } },
       }),
@@ -846,16 +867,20 @@ export class AdminService {
       updatedBy: adminId,
     };
 
-    if (existing) {
-      return this.prisma.matchingWeightConfig.update({
-        where: { id: existing.id },
-        data: payload,
-      });
+    const savedConfig = existing
+      ? await this.prisma.matchingWeightConfig.update({
+          where: { id: existing.id },
+          data: payload,
+        })
+      : await this.prisma.matchingWeightConfig.create({
+          data: payload,
+        });
+
+    if (typeof this.prisma.matchingResult?.deleteMany === 'function') {
+      await this.prisma.matchingResult.deleteMany({});
     }
 
-    return this.prisma.matchingWeightConfig.create({
-      data: payload,
-    });
+    return savedConfig;
   }
 
   // ==========================================
@@ -944,15 +969,45 @@ export class AdminService {
   }
 
   // ==========================================
-  // F17 — EXPORTS CSV, EXCEL & PDF
+  // F17 — EXPORTS BRANDÉS ACCEENT (EXCEL, PDF, CSV)
   // ==========================================
 
-  async exportUsers(format: 'csv' | 'xlsx') {
+  async exportUsers(
+    format: 'csv' | 'xlsx' | 'pdf',
+    filter?: ExportQueryDto,
+  ) {
+    const where: Prisma.UserWhereInput = {};
+    if (filter?.role) {
+      where.role = filter.role;
+    }
+    if (filter?.status) {
+      where.statutCompte = filter.status;
+    }
+    if (filter?.inclusion === 'FEMMES') {
+      where.sexe = Sexe.FEMME;
+    } else if (filter?.inclusion === 'RURAL') {
+      where.milieuResidence = MilieuResidence.RURAL;
+    } else if (filter?.inclusion === 'SDH') {
+      where.situationHandicap = true;
+    }
+    if (filter?.search?.trim()) {
+      const q = filter.search.trim();
+      where.OR = [
+        { nom: { contains: q, mode: 'insensitive' } },
+        { prenom: { contains: q, mode: 'insensitive' } },
+        { email: { contains: q, mode: 'insensitive' } },
+        { pays: { contains: q, mode: 'insensitive' } },
+      ];
+    }
+
+    const hasFilters = Object.keys(where).length > 0;
     const users = await this.prisma.user.findMany({
+      ...(hasFilters ? { where } : {}),
       orderBy: { createdAt: 'desc' },
       select: {
         id: true,
         email: true,
+        telephone: true,
         nom: true,
         prenom: true,
         role: true,
@@ -966,141 +1021,463 @@ export class AdminService {
       },
     });
 
-    const excelRows = users.map((u) => ({
-      id: formatExportValue(u.id),
-      email: formatExportValue(u.email),
-      nom: formatExportValue(u.nom),
-      prenom: formatExportValue(u.prenom),
-      role: formatExportValue(u.role),
-      statutCompte: formatExportValue(u.statutCompte),
-      pays: formatExportValue(u.pays),
-      age: u.age ?? '',
-      sexe: formatExportValue(u.sexe),
-      milieuResidence: formatExportValue(u.milieuResidence),
-      situationHandicap: u.situationHandicap ? 'Oui' : 'Non',
-      createdAt: u.createdAt.toISOString(),
-    }));
+    const activeCount = users.filter(
+      (u) => u.statutCompte === AccountStatus.ACTIVE,
+    ).length;
+    const beneficiariesCount = users.filter(
+      (u) => u.role === UserRole.BENEFICIAIRE,
+    ).length;
+    const mentorsExpertsCount = users.filter(
+      (u) => u.role === UserRole.MENTOR || u.role === UserRole.EXPERT,
+    ).length;
+    const femalesCount = users.filter((u) => u.sexe === Sexe.FEMME).length;
+    const sdhCount = users.filter((u) => u.situationHandicap).length;
 
-    const rows = users.map((u) => ({
-      id: sanitizeCsvCell(u.id),
-      email: sanitizeCsvCell(u.email),
-      nom: sanitizeCsvCell(u.nom),
-      prenom: sanitizeCsvCell(u.prenom),
-      role: sanitizeCsvCell(u.role),
-      statutCompte: sanitizeCsvCell(u.statutCompte),
-      pays: sanitizeCsvCell(u.pays),
-      age: sanitizeCsvCell(u.age),
-      sexe: sanitizeCsvCell(u.sexe),
-      milieuResidence: sanitizeCsvCell(u.milieuResidence),
-      situationHandicap: sanitizeCsvCell(u.situationHandicap ? 'Oui' : 'Non'),
-      createdAt: sanitizeCsvCell(u.createdAt.toISOString()),
+    const activeFilterLabels: string[] = [];
+    if (filter?.role) activeFilterLabels.push(`Rôle : ${formatRoleFr(filter.role)}`);
+    if (filter?.status) activeFilterLabels.push(`Statut : ${formatStatusFr(filter.status)}`);
+    if (filter?.inclusion) activeFilterLabels.push(`Inclusion : ${filter.inclusion}`);
+    if (filter?.search?.trim()) activeFilterLabels.push(`Recherche : "${filter.search.trim()}"`);
+
+    const subtitle =
+      activeFilterLabels.length > 0
+        ? `Filtres appliqués — ${activeFilterLabels.join(' · ')}`
+        : 'Répertoire complet des comptes inscrits sur la plateforme';
+
+    const styledRows = users.map((u, idx) => ({
+      rang: idx + 1,
+      prenom: formatExportValue(u.prenom),
+      nom: formatExportValue(u.nom),
+      email: formatExportValue(u.email),
+      telephone: formatExportValue(u.telephone || '—'),
+      role: formatRoleFr(u.role),
+      statutCompte: formatStatusFr(u.statutCompte),
+      pays: formatExportValue(u.pays || '—'),
+      age: u.age ?? '—',
+      sexe: formatGenderFr(u.sexe),
+      milieuResidence: formatResidenceFr(u.milieuResidence),
+      situationHandicap: u.situationHandicap ? 'Oui' : 'Non',
+      createdAt: formatFrenchDateTime(u.createdAt),
     }));
 
     if (format === 'xlsx') {
-      const workbook = new ExcelJS.Workbook();
-      const sheet = workbook.addWorksheet('Utilisateurs');
-      sheet.columns = [
-        { header: 'ID', key: 'id', width: 38 },
-        { header: 'Email', key: 'email', width: 28 },
-        { header: 'Nom', key: 'nom', width: 20 },
-        { header: 'Prénom', key: 'prenom', width: 20 },
-        { header: 'Rôle', key: 'role', width: 16 },
-        { header: 'Statut', key: 'statutCompte', width: 14 },
-        { header: 'Pays', key: 'pays', width: 16 },
-        { header: 'Âge', key: 'age', width: 8 },
-        { header: 'Sexe', key: 'sexe', width: 10 },
-        { header: 'Milieu', key: 'milieuResidence', width: 12 },
-        { header: 'SDH', key: 'situationHandicap', width: 8 },
-        { header: 'Date inscription', key: 'createdAt', width: 24 },
-      ];
-      sheet.addRows(excelRows);
-      const arrayBuffer = await workbook.xlsx.writeBuffer();
+      const buffer = await buildBrandedExcelBuffer([
+        {
+          sheetName: 'Utilisateurs ACCEENT',
+          title: 'ACCEENT MENTORING — RÉPERTOIRE DES UTILISATEURS',
+          subtitle,
+          summaryText: `Total exporté : ${users.length}  |  Actifs : ${activeCount}  |  Bénéficiaires : ${beneficiariesCount}  |  Mentors & Experts : ${mentorsExpertsCount}  |  Femmes : ${femalesCount}  |  Inclusion SDH : ${sdhCount}`,
+          columns: [
+            { header: 'N°', key: 'rang', width: 7, align: 'center' },
+            { header: 'Prénom', key: 'prenom', width: 18 },
+            { header: 'Nom', key: 'nom', width: 18 },
+            { header: 'Email', key: 'email', width: 28 },
+            { header: 'Téléphone', key: 'telephone', width: 16 },
+            { header: 'Rôle', key: 'role', width: 16, isHighlight: true },
+            {
+              header: 'Statut',
+              key: 'statutCompte',
+              width: 14,
+              align: 'center',
+              isStatus: true,
+            },
+            { header: 'Pays', key: 'pays', width: 15 },
+            { header: 'Âge', key: 'age', width: 8, align: 'center' },
+            { header: 'Genre', key: 'sexe', width: 14, align: 'center' },
+            {
+              header: 'Milieu',
+              key: 'milieuResidence',
+              width: 14,
+              align: 'center',
+            },
+            {
+              header: 'Inclusion SDH',
+              key: 'situationHandicap',
+              width: 14,
+              align: 'center',
+            },
+            {
+              header: 'Date inscription',
+              key: 'createdAt',
+              width: 19,
+              align: 'center',
+            },
+          ],
+          rows: styledRows,
+          footerLabel: `Total : ${users.length} compte(s) utilisateur(s) — Plateforme ACCEENT Mentoring`,
+        },
+      ]);
+
       return {
-        buffer: Buffer.from(arrayBuffer as ArrayBuffer),
+        buffer,
         contentType:
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        filename: 'acceent-users-export.xlsx',
+        filename: 'acceent-utilisateurs.xlsx',
       };
     }
 
-    const csvText = stringify(rows, { header: true });
+    if (format === 'pdf') {
+      const buffer = await buildBrandedPdfBuffer({
+        orientation: 'landscape',
+        title: 'ACCEENT MENTORING — RÉPERTOIRE DES UTILISATEURS',
+        subtitle,
+        kpiPills: [
+          { label: 'Total exporté', value: `${users.length} compte(s)` },
+          { label: 'Comptes actifs', value: `${activeCount}` },
+          { label: 'Mentors & Experts', value: `${mentorsExpertsCount}` },
+          {
+            label: 'Femmes / SDH',
+            value: `${femalesCount} Femme(s) - ${sdhCount} SDH`,
+          },
+        ],
+        sections: [
+          {
+            sectionTitle: 'Liste nominative des utilisateurs',
+            columns: [
+              { header: 'N°', key: 'rang', widthRatio: 0.5, align: 'center' },
+              { header: 'Prénom & Nom', key: 'fullName', widthRatio: 1.8 },
+              { header: 'Email', key: 'email', widthRatio: 2.2 },
+              { header: 'Téléphone', key: 'telephone', widthRatio: 1.2 },
+              {
+                header: 'Rôle',
+                key: 'role',
+                widthRatio: 1.15,
+                isHighlight: true,
+              },
+              {
+                header: 'Statut',
+                key: 'statutCompte',
+                widthRatio: 1.0,
+                align: 'center',
+                isStatus: true,
+              },
+              { header: 'Pays', key: 'pays', widthRatio: 1.0 },
+              {
+                header: 'Genre / Âge',
+                key: 'demog',
+                widthRatio: 1.1,
+                align: 'center',
+              },
+              {
+                header: 'Milieu / SDH',
+                key: 'inclusion',
+                widthRatio: 1.1,
+                align: 'center',
+              },
+              {
+                header: 'Inscription',
+                key: 'createdAt',
+                widthRatio: 1.25,
+                align: 'center',
+              },
+            ],
+            rows: styledRows.map((r) => ({
+              ...r,
+              fullName: `${r.prenom} ${r.nom}`.trim(),
+              demog: `${r.sexe === 'Non renseigné' ? '—' : r.sexe} / ${r.age}`,
+              inclusion: `${r.milieuResidence === 'Non renseigné' ? '—' : r.milieuResidence} (SDH:${r.situationHandicap})`,
+            })),
+          },
+        ],
+      });
+
+      return {
+        buffer,
+        contentType: 'application/pdf',
+        filename: 'acceent-utilisateurs.pdf',
+      };
+    }
+
+    const csvRows = users.map((u) => ({
+      ID: sanitizeCsvCell(u.id),
+      Prenom: sanitizeCsvCell(u.prenom),
+      Nom: sanitizeCsvCell(u.nom),
+      Email: sanitizeCsvCell(u.email),
+      Telephone: sanitizeCsvCell(u.telephone || ''),
+      Role: sanitizeCsvCell(formatRoleFr(u.role)),
+      Statut: sanitizeCsvCell(formatStatusFr(u.statutCompte)),
+      Pays: sanitizeCsvCell(u.pays),
+      Age: sanitizeCsvCell(u.age),
+      Genre: sanitizeCsvCell(formatGenderFr(u.sexe)),
+      Milieu: sanitizeCsvCell(formatResidenceFr(u.milieuResidence)),
+      Inclusion_SDH: sanitizeCsvCell(u.situationHandicap ? 'Oui' : 'Non'),
+      Date_Inscription: sanitizeCsvCell(formatFrenchDateTime(u.createdAt)),
+    }));
+
+    const csvText = stringify(csvRows, { header: true });
     return {
       buffer: Buffer.from(`\uFEFF${csvText}`, 'utf-8'),
       contentType: 'text/csv; charset=utf-8',
-      filename: 'acceent-users-export.csv',
+      filename: 'acceent-utilisateurs.csv',
     };
   }
 
   async exportImpactReport(format: 'csv' | 'xlsx' | 'pdf') {
     const stats = await this.getStats();
-    const kpiRows = Object.entries(stats.kpis).map(([metric, value]) => ({
-      indicateur: sanitizeCsvCell(metric),
-      valeur: sanitizeCsvCell(value),
-    }));
+    const k = stats.kpis;
+    const d = stats.demographics;
+
+    const structuredKpiRows: Array<{
+      categorie: string;
+      indicateur: string;
+      valeur: string | number;
+      detail: string;
+    }> = [
+      {
+        categorie: 'Communauté',
+        indicateur: 'Utilisateurs inscrits',
+        valeur: k.totalUsers,
+        detail: `${k.activeUsers} compte(s) actif(s) · +${k.newUsersLast30Days} sur 30 jours`,
+      },
+      {
+        categorie: 'Communauté',
+        indicateur: 'Profils complétés',
+        valeur: k.completedProfilesCount,
+        detail: 'Profils ayant renseigné secteur et niveau d’étude',
+      },
+      {
+        categorie: 'Communauté',
+        indicateur: 'Mentors actifs et disponibles',
+        valeur: k.activeMentorsCount,
+        detail: `${k.pendingValidationsCount} candidature(s) en attente de validation`,
+      },
+      {
+        categorie: 'Matching & Parcours',
+        indicateur: 'Recommandations de matching générées',
+        valeur: k.totalMatchesCount,
+        detail: `${k.totalRequestsCount} demande(s) envoyée(s) (${k.pendingRequestsCount} en attente)`,
+      },
+      {
+        categorie: 'Matching & Parcours',
+        indicateur: 'Parcours de mentoring actifs',
+        valeur: k.activeProgramsCount,
+        detail: `${k.completedProgramsCount} parcours terminé(s) · Taux de complétion : ${k.programCompletionRate}%`,
+      },
+      {
+        categorie: 'Sessions & Qualité',
+        indicateur: 'Séances de mentoring réalisées',
+        valeur: k.completedSessionsCount,
+        detail: `Sur ${k.totalSessionsCount} séance(s) planifiée(s) au total`,
+      },
+      {
+        categorie: 'Sessions & Qualité',
+        indicateur: 'Taux de satisfaction global',
+        valeur: `${k.satisfactionRate}%`,
+        detail:
+          k.averageSatisfactionRating !== null
+            ? `Note moyenne : ${k.averageSatisfactionRating} / 5`
+            : 'Aucune évaluation enregistrée',
+      },
+      {
+        categorie: 'Formations & Opportunités',
+        indicateur: 'Masterclasses & Formations',
+        valeur: k.masterclassesCount + k.trainingOpportunitiesCount,
+        detail: `${k.masterclassesCount} masterclass(es) (${k.masterclassRegistrationsCount} inscrit(s)) · ${k.trainingOpportunitiesCount} formation(s)`,
+      },
+      {
+        categorie: 'Formations & Opportunités',
+        indicateur: 'Opportunités publiées',
+        valeur: k.totalOpportunitiesCount,
+        detail: `${k.activeOpportunitiesCount} offre(s) ouverte(s) · ${k.employmentStageOpportunitiesCount} emploi/stage`,
+      },
+      {
+        categorie: 'Partenariats & Gouvernance',
+        indicateur: 'Entreprises & Partenaires mobilisés',
+        valeur: k.enterprisesCount,
+        detail: `${k.activePartnersCount} compte(s) partenaire(s) actif(s) · ${k.pendingReportsCount} signalement(s) ouvert(s)`,
+      },
+    ];
+
+    const demographicRows: Array<{
+      dimension: string;
+      segment: string;
+      effectif: string | number;
+      indicateur: string;
+    }> = [
+      ...Object.entries(d.byRole).map(([roleKey, count]) => ({
+        dimension: 'Répartition par rôle',
+        segment: formatRoleFr(roleKey),
+        effectif: count,
+        indicateur:
+          k.totalUsers > 0
+            ? `${Math.round((count / k.totalUsers) * 100)}% des inscrits`
+            : '0%',
+      })),
+      {
+        dimension: 'Genre & Inclusion',
+        segment: 'Femmes',
+        effectif: d.bySexe.FEMME ?? 0,
+        indicateur: `${d.femalePercentage}% des profils renseignés`,
+      },
+      {
+        dimension: 'Genre & Inclusion',
+        segment: 'Hommes',
+        effectif: d.bySexe.HOMME ?? 0,
+        indicateur: `${d.malePercentage}% des profils renseignés`,
+      },
+      {
+        dimension: 'Milieu de résidence',
+        segment: 'Milieu rural',
+        effectif: d.byMilieuResidence.RURAL ?? 0,
+        indicateur: `${d.ruralPercentage}% des profils renseignés`,
+      },
+      {
+        dimension: 'Milieu de résidence',
+        segment: 'Milieu urbain',
+        effectif: d.byMilieuResidence.URBAIN ?? 0,
+        indicateur: `${d.urbanPercentage}% des profils renseignés`,
+      },
+      {
+        dimension: 'Accessibilité (SDH)',
+        segment: 'Personnes en situation de handicap',
+        effectif: d.sdhCount,
+        indicateur: `${d.sdhPercentage}% du total des inscrits`,
+      },
+      {
+        dimension: 'Démographie d’âge',
+        segment: `Âge moyen (${d.averageAge > 0 ? `${d.averageAge} ans` : 'Non renseigné'})`,
+        effectif: `15-24: ${d.byAgeGroup['15-24']} | 25-34: ${d.byAgeGroup['25-34']} | 35+: ${d.byAgeGroup['35-44'] + d.byAgeGroup['45+']}`,
+        indicateur: `${d.byAgeGroup.nonRenseigne} non renseigné(s)`,
+      },
+    ];
 
     if (format === 'xlsx') {
-      const workbook = new ExcelJS.Workbook();
-      const sheet = workbook.addWorksheet('Impact KPIs');
-      sheet.columns = [
-        { header: 'Indicateur', key: 'indicateur', width: 36 },
-        { header: 'Valeur', key: 'valeur', width: 20 },
-      ];
-      sheet.addRows(kpiRows);
-      const arrayBuffer = await workbook.xlsx.writeBuffer();
+      const buffer = await buildBrandedExcelBuffer([
+        {
+          sheetName: 'Indicateurs KPIs',
+          title: 'ACCEENT MENTORING — RAPPORT D’IMPACT & INDICATEURS CLÉS',
+          subtitle:
+            'Bilan consolidé d’activité, de mentoring, d’employabilité et de satisfaction (F17)',
+          summaryText: `Utilisateurs : ${k.totalUsers}  |  Mentors actifs : ${k.activeMentorsCount}  |  Parcours actifs : ${k.activeProgramsCount}  |  Séances clôturées : ${k.completedSessionsCount}  |  Satisfaction : ${k.satisfactionRate}%`,
+          columns: [
+            {
+              header: 'Axe stratégique',
+              key: 'categorie',
+              width: 26,
+              isHighlight: true,
+            },
+            { header: 'Indicateur de performance', key: 'indicateur', width: 34 },
+            { header: 'Valeur', key: 'valeur', width: 16, align: 'center' },
+            { header: 'Détail & lecture métier', key: 'detail', width: 52 },
+          ],
+          rows: structuredKpiRows,
+          footerLabel:
+            'Synthèse officielle des indicateurs F17 — Plateforme ACCEENT Mentoring',
+        },
+        {
+          sheetName: 'Inclusion & Démographie',
+          title: 'ACCEENT MENTORING — INCLUSION & RÉPARTITION DÉMOGRAPHIQUE',
+          subtitle:
+            'Analyse par rôle, genre, milieu de résidence, tranche d’âge et situation de handicap',
+          summaryText: `Femmes : ${d.femalePercentage}%  |  Milieu rural : ${d.ruralPercentage}%  |  Inclusion SDH : ${d.sdhCount} (${d.sdhPercentage}%)  |  Âge moyen : ${d.averageAge || '—'} ans`,
+          columns: [
+            {
+              header: 'Dimension',
+              key: 'dimension',
+              width: 26,
+              isHighlight: true,
+            },
+            { header: 'Segment', key: 'segment', width: 34 },
+            {
+              header: 'Effectif / Répartition',
+              key: 'effectif',
+              width: 28,
+              align: 'center',
+            },
+            { header: 'Part relative', key: 'indicateur', width: 34 },
+          ],
+          rows: demographicRows,
+          footerLabel:
+            'Suivi d’impact socio-économique et d’inclusion — ACCEENT Mentoring',
+        },
+      ]);
+
       return {
-        buffer: Buffer.from(arrayBuffer as ArrayBuffer),
+        buffer,
         contentType:
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        filename: 'acceent-impact-report.xlsx',
+        filename: 'acceent-rapport-impact.xlsx',
       };
     }
 
     if (format === 'pdf') {
-      const doc = new PDFDocument({ margin: 50 });
-      const chunks: Buffer[] = [];
-      doc.on('data', (chunk: Buffer) => chunks.push(chunk));
-      const pdfPromise = new Promise<Buffer>((resolve, reject) => {
-        doc.on('end', () => resolve(Buffer.concat(chunks)));
-        doc.on('error', reject);
+      const buffer = await buildBrandedPdfBuffer({
+        orientation: 'portrait',
+        title: 'ACCEENT MENTORING — RAPPORT D’IMPACT & KPIs',
+        subtitle:
+          'Indicateurs clés d’accompagnement, d’insertion professionnelle et d’inclusion (F17)',
+        kpiPills: [
+          { label: 'Inscrits / Actifs', value: `${k.totalUsers} (${k.activeUsers} actifs)` },
+          { label: 'Mentors actifs', value: `${k.activeMentorsCount}` },
+          { label: 'Séances terminées', value: `${k.completedSessionsCount}` },
+          {
+            label: 'Satisfaction',
+            value: k.satisfactionRate > 0 ? `${k.satisfactionRate}%` : '—',
+          },
+        ],
+        sections: [
+          {
+            sectionTitle: 'Indicateurs clés de performance (F17)',
+            columns: [
+              {
+                header: 'Axe',
+                key: 'categorie',
+                widthRatio: 1.25,
+                isHighlight: true,
+              },
+              { header: 'Indicateur', key: 'indicateur', widthRatio: 1.65 },
+              {
+                header: 'Valeur',
+                key: 'valeur',
+                widthRatio: 0.75,
+                align: 'center',
+              },
+              { header: 'Détail', key: 'detail', widthRatio: 2.35 },
+            ],
+            rows: structuredKpiRows,
+          },
+          {
+            sectionTitle: 'Répartition démographique & inclusion',
+            columns: [
+              {
+                header: 'Dimension',
+                key: 'dimension',
+                widthRatio: 1.35,
+                isHighlight: true,
+              },
+              { header: 'Segment', key: 'segment', widthRatio: 1.85 },
+              {
+                header: 'Effectif',
+                key: 'effectif',
+                widthRatio: 1.25,
+                align: 'center',
+              },
+              { header: 'Part / Repère', key: 'indicateur', widthRatio: 1.55 },
+            ],
+            rows: demographicRows,
+          },
+        ],
       });
 
-      doc.fontSize(18).text('ACCEENT Mentoring — Rapport d’Impact & KPIs', {
-        align: 'left',
-      });
-      doc.moveDown(0.5);
-      doc.fontSize(10).text(`Généré le : ${new Date().toISOString()}`);
-      doc.moveDown(1);
-
-      doc.fontSize(13).text('Indicateurs clés de performance (F17)');
-      doc.moveDown(0.5);
-      for (const row of kpiRows) {
-        doc.fontSize(10).text(`${row.indicateur} : ${row.valeur}`);
-      }
-
-      doc.moveDown(1);
-      doc.fontSize(13).text('Répartition démographique');
-      doc.moveDown(0.5);
-      doc.fontSize(10).text(`Rôles : ${JSON.stringify(stats.demographics.byRole)}`);
-      doc.fontSize(10).text(`Sexe : ${JSON.stringify(stats.demographics.bySexe)}`);
-      doc
-        .fontSize(10)
-        .text(`Milieu : ${JSON.stringify(stats.demographics.byMilieuResidence)}`);
-      doc.fontSize(10).text(`Situation de handicap (SDH) : ${stats.demographics.sdhCount}`);
-
-      doc.end();
-      const buffer = await pdfPromise;
       return {
         buffer,
         contentType: 'application/pdf',
-        filename: 'acceent-impact-report.pdf',
+        filename: 'acceent-rapport-impact.pdf',
       };
     }
 
-    const csvText = stringify(kpiRows, { header: true });
+    const csvRows = structuredKpiRows.map((row) => ({
+      Categorie: sanitizeCsvCell(row.categorie),
+      Indicateur: sanitizeCsvCell(row.indicateur),
+      Valeur: sanitizeCsvCell(row.valeur),
+      Detail: sanitizeCsvCell(row.detail),
+    }));
+
+    const csvText = stringify(csvRows, { header: true });
     return {
       buffer: Buffer.from(`\uFEFF${csvText}`, 'utf-8'),
       contentType: 'text/csv; charset=utf-8',
-      filename: 'acceent-impact-report.csv',
+      filename: 'acceent-rapport-impact.csv',
     };
   }
 }

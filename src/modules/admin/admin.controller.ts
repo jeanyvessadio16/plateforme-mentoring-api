@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -148,25 +147,25 @@ export class AdminController {
   }
 
   @Get('exports/users')
-  @ApiOperation({ summary: 'F17 - Exporter la liste des utilisateurs (CSV ou Excel)' })
+  @ApiOperation({
+    summary:
+      'F17 - Exporter le répertoire des utilisateurs aux couleurs ACCEENT (Excel, PDF ou CSV)',
+  })
   async exportUsers(@Query() query: ExportQueryDto, @Res() res: Response) {
-    const format = query.format ?? 'csv';
-    if (format === 'pdf') {
-      throw new BadRequestException(
-        'Le format PDF est disponible sur /admin/exports/impact ; utilisez csv ou xlsx pour les utilisateurs.',
-      );
-    }
-
-    const result = await this.adminService.exportUsers(format);
+    const format = query.format ?? 'xlsx';
+    const result = await this.adminService.exportUsers(format, query);
     res.setHeader('Content-Type', result.contentType);
     res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
     res.send(result.buffer);
   }
 
   @Get('exports/impact')
-  @ApiOperation({ summary: 'F17 - Exporter le rapport d’impact KPIs (CSV, Excel ou PDF)' })
+  @ApiOperation({
+    summary:
+      'F17 - Exporter le rapport d’impact KPIs aux couleurs ACCEENT (PDF, Excel ou CSV)',
+  })
   async exportImpact(@Query() query: ExportQueryDto, @Res() res: Response) {
-    const format = query.format ?? 'csv';
+    const format = query.format ?? 'pdf';
     const result = await this.adminService.exportImpactReport(format);
     res.setHeader('Content-Type', result.contentType);
     res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);

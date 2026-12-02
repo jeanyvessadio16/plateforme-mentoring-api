@@ -1,3 +1,4 @@
+import dns from 'node:dns';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { ValidationPipe, Logger } from '@nestjs/common';
@@ -6,6 +7,9 @@ import type { NextFunction, Request, Response } from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module.js';
 import { httpOptimizationMiddleware } from './common/middleware/http-optimization.middleware.js';
+
+// Privilégier IPv4 en premier (indispensable sur réseaux mobiles / 4G sans routage IPv6)
+dns.setDefaultResultOrder('ipv4first');
 
 const UPLOAD_ROUTE_PREFIXES = [
   '/api/v1/auth/register',

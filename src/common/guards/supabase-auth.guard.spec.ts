@@ -114,4 +114,53 @@ describe('SupabaseAuthGuard', () => {
     });
     await expect(guard.canActivate(context)).rejects.toThrow(ForbiddenException);
   });
+
+  it('deduplicates concurrent guard lookups for the same user into a single DB query', async () => {
+    mockReflector.getAllAndOverride.mockReturnValue(false);
+    mockJwtVerify.mockResolvedValue({
+      payload: { sub: 'uid-admin', email: 'admin@example.com' },
+    });
+    mockPrisma.user.findUnique.mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(
+            () =>
+              resolve({
+                id: 'db-admin',
+                supabaseUid: 'uid-admin',
+                statutCompte: AccountStatus.ACTIVE,
+              }),
+            20,
+          ),
+        ),
+    );
+
+    const contexts = Array.from({ length: 5 }, () =>
+      createMockContext('Bearer valid-jwt'),
+    );
+    const results = await Promise.all(
+      contexts.map(({ context }) => guard.canActivate(context)),
+    );
+
+    expect(results).toEqual([true, true, true, true, true]);
+    expect(mockPrisma.user.findUnique).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries once when Prisma throws a transient ETIMEDOUT error', async () => {
+    mockReflector.getAllAndOverride.mockReturnValue(false);
+    mockJwtVerify.mockResolvedValue({
+      payload: { sub: 'uid-retry', email: 'retry@example.com' },
+    });
+    mockPrisma.user.findUnique
+      .mockRejectedValueOnce({ code: 'ETIMEDOUT', message: 'read ETIMEDOUT' })
+      .mockResolvedValueOnce({
+        id: 'db-retry',
+        supabaseUid: 'uid-retry',
+        statutCompte: AccountStatus.ACTIVE,
+      });
+
+    const { context } = createMockContext('Bearer valid-jwt');
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+    expect(mockPrisma.user.findUnique).toHaveBeenCalledTimes(2);
+  });
 });

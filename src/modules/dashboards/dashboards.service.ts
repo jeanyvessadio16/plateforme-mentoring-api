@@ -1,5 +1,6 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service.js';
+import { MatchingService } from '../matching/matching.service.js';
 import {
   AccountStatus,
   MasterclassStatus,
@@ -15,7 +16,10 @@ import {
 
 @Injectable()
 export class DashboardsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly matchingService?: MatchingService,
+  ) {}
 
   private computeProfileCompletion(user: {
     nom: string | null;
@@ -149,6 +153,7 @@ export class DashboardsService {
         where: {
           menteeId: userId,
           mentor: {
+            userId: { not: userId },
             statutValidation: AccountStatus.ACTIVE,
             isAvailable: true,
             user: {
@@ -159,6 +164,7 @@ export class DashboardsService {
         select: {
           id: true,
           scoreTotal: true,
+          detailsScores: true,
           justification: true,
           mentor: {
             select: {
@@ -204,10 +210,43 @@ export class DashboardsService {
       }),
     ]);
 
+    let resolvedRecommendations = topRecommendations;
+    if (
+      resolvedRecommendations.length === 0 &&
+      user.diagnostic?.isCompleted &&
+      this.matchingService
+    ) {
+      const computed = await this.matchingService.computeMatchingForUser(userId);
+      resolvedRecommendations = computed.slice(0, 5).map((item) => ({
+        id: `${userId}-${item.mentorProfileId}`,
+        scoreTotal: item.scoreTotal,
+        detailsScores: item.detailsScores as unknown as Record<string, number>,
+        justification: item.justification,
+        mentor: {
+          id: item.mentorProfileId,
+          userId: item.mentorId,
+          fonction: item.fonction,
+          organisation: item.organisation,
+          anneesExperience: item.anneesExperience,
+          expertises: item.expertises,
+          secteurs: item.secteurs,
+          isAvailable: true,
+          photoUrl: item.photoUrl,
+          user: {
+            id: item.mentorId,
+            nom: item.nom,
+            prenom: item.prenom,
+            pays: item.pays ?? '',
+          },
+        },
+      }));
+    }
+
     const fallbackMentors =
-      topRecommendations.length === 0
+      resolvedRecommendations.length === 0
         ? await this.prisma.mentorProfile.findMany({
             where: {
+              userId: { not: userId },
               statutValidation: AccountStatus.ACTIVE,
               isAvailable: true,
               user: { statutCompte: AccountStatus.ACTIVE },
@@ -250,7 +289,7 @@ export class DashboardsService {
       nextSession: upcomingSessions[0] ?? null,
       upcomingSessions,
       completedSessionsCount,
-      topRecommendations,
+      topRecommendations: resolvedRecommendations,
       fallbackMentors,
       recommendedOpportunities,
       upcomingMasterclasses,

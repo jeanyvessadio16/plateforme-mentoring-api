@@ -5,6 +5,22 @@ const MAX_REVOKED_ENTRIES = 10_000;
 
 const revokedTokenHashes = new Map<string, number>();
 const revokedUsersBeforeMs = new Map<string, number>();
+const authCacheInvalidationListeners = new Set<(supabaseUid?: string) => void>();
+
+export function onAuthUserCacheInvalidate(
+  listener: (supabaseUid?: string) => void,
+): () => void {
+  authCacheInvalidationListeners.add(listener);
+  return () => {
+    authCacheInvalidationListeners.delete(listener);
+  };
+}
+
+export function notifyAuthUserCacheInvalidated(supabaseUid?: string): void {
+  for (const listener of authCacheInvalidationListeners) {
+    listener(supabaseUid);
+  }
+}
 
 function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
@@ -43,16 +59,20 @@ export function revokeAllUserTokensNow(supabaseUid: string | undefined | null): 
   if (!supabaseUid || !supabaseUid.trim()) {
     return;
   }
+  const trimmed = supabaseUid.trim();
   const now = Date.now();
   pruneExpired(now);
-  revokedUsersBeforeMs.set(supabaseUid.trim(), now);
+  revokedUsersBeforeMs.set(trimmed, now);
+  notifyAuthUserCacheInvalidated(trimmed);
 }
 
 export function clearUserTokenRevocation(supabaseUid: string | undefined | null): void {
   if (!supabaseUid || !supabaseUid.trim()) {
     return;
   }
-  revokedUsersBeforeMs.delete(supabaseUid.trim());
+  const trimmed = supabaseUid.trim();
+  revokedUsersBeforeMs.delete(trimmed);
+  notifyAuthUserCacheInvalidated(trimmed);
 }
 
 export function isAccessTokenRevoked(

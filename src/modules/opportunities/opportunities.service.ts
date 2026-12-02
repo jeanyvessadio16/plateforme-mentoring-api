@@ -5,8 +5,11 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { Cron, CronExpression } from '@nestjs/schedule';
-import { PrismaService } from '../../core/database/prisma.service.js';
+import { Cron } from '@nestjs/schedule';
+import {
+  PrismaService,
+  isTransientDatabaseError,
+} from '../../core/database/prisma.service.js';
 import { MailService } from '../../core/mail/mail.service.js';
 import {
   AccountStatus,
@@ -272,24 +275,48 @@ export class OpportunitiesService {
   /**
    * Tâche planifiée (F12) : archive automatiquement les opportunités expirées
    */
-  @Cron(CronExpression.EVERY_HOUR)
+  @Cron('0 2 * * * *')
   async archiveExpiredOpportunities(): Promise<number> {
-    const result = await this.prisma.opportunity.updateMany({
-      where: {
-        status: OpportunityStatus.ACTIVE,
-        dateExpiration: { lt: new Date() },
-      },
-      data: {
-        status: OpportunityStatus.EXPIRED,
-      },
-    });
+    const runUpdate = () =>
+      this.prisma.opportunity.updateMany({
+        where: {
+          status: OpportunityStatus.ACTIVE,
+          dateExpiration: { lt: new Date() },
+        },
+        data: {
+          status: OpportunityStatus.EXPIRED,
+        },
+      });
 
-    if (result.count > 0) {
-      this.logger.log(
-        `Archivage automatique : ${result.count} opportunité(s) expirée(s) passée(s) au statut EXPIRED.`,
-      );
+    try {
+      let result: { count: number };
+      try {
+        result = await runUpdate();
+      } catch (firstErr) {
+        if (!isTransientDatabaseError(firstErr)) {
+          throw firstErr;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        result = await runUpdate();
+      }
+
+      if (result.count > 0) {
+        this.logger.log(
+          `Archivage automatique : ${result.count} opportunité(s) expirée(s) passée(s) au statut EXPIRED.`,
+        );
+      }
+
+      return result.count;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isTransientDatabaseError(err)) {
+        this.logger.warn(
+          `[Cron F12] Archivage des opportunités reporté (réseau/base momentanément indisponible : ${msg}).`,
+        );
+        return 0;
+      }
+      this.logger.error(`[Cron F12] Échec archivage opportunités : ${msg}`);
+      return 0;
     }
-
-    return result.count;
   }
 }

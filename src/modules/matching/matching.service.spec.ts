@@ -13,6 +13,7 @@ describe('MatchingService', () => {
     },
     mentorProfile: {
       findMany: vi.fn(),
+      count: vi.fn(),
     },
     matchingWeightConfig: {
       findFirst: vi.fn(),
@@ -167,6 +168,7 @@ describe('MatchingService', () => {
     mockPrisma.matchingResult.findMany.mockResolvedValue([
       {
         scoreTotal: 92,
+        createdAt: new Date('2026-12-02T10:00:00Z'),
         detailsScores: {
           expertiseScore: 100,
           objectiveScore: 90,
@@ -179,6 +181,12 @@ describe('MatchingService', () => {
         mentor: mentorsFixture[1],
       },
     ]);
+    mockPrisma.mentorProfile.count.mockResolvedValue(1);
+    mockPrisma.matchingWeightConfig.findFirst.mockResolvedValue(null);
+    mockPrisma.diagnostic.findUnique.mockResolvedValue({
+      isCompleted: true,
+      updatedAt: new Date('2026-12-02T09:00:00Z'),
+    });
 
     const recs = await service.getRecommendations('mentee-1');
 
@@ -195,5 +203,86 @@ describe('MatchingService', () => {
         },
       }),
     );
+  });
+
+  it('automatically recomputes recommendations when admin weights are newer than cached results', async () => {
+    mockPrisma.matchingResult.findMany.mockResolvedValue([
+      {
+        scoreTotal: 80,
+        createdAt: new Date('2026-12-01T08:00:00Z'),
+        detailsScores: {
+          expertiseScore: 80,
+          objectiveScore: 80,
+          sectorScore: 80,
+          availabilityScore: 80,
+          languageScore: 80,
+          formatScore: 80,
+        },
+        justification: 'Ancien score.',
+        mentor: mentorsFixture[1],
+      },
+    ]);
+    mockPrisma.mentorProfile.count.mockResolvedValue(1);
+    mockPrisma.matchingWeightConfig.findFirst.mockResolvedValue({
+      expertiseWeight: 0.3,
+      objectiveWeight: 0.25,
+      sectorWeight: 0.15,
+      availabilityWeight: 0.1,
+      languageWeight: 0.1,
+      formatWeight: 0.1,
+      updatedAt: new Date('2026-12-02T09:00:00Z'),
+    });
+    mockPrisma.diagnostic.findUnique.mockResolvedValue(sampleDiagnostic);
+    mockPrisma.mentorProfile.findMany.mockResolvedValue([mentorsFixture[1]]);
+
+    const recs = await service.getRecommendations('mentee-1');
+
+    expect(recs).toHaveLength(1);
+    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(recs[0].justification).toContain('Correspondance');
+  });
+
+  it('evaluates real AvailabilitySlots, target audience, and in-person location proximity', async () => {
+    mockPrisma.diagnostic.findUnique.mockResolvedValue({
+      ...sampleDiagnostic,
+      situation: 'PORT_PROJET',
+      preferenceMentoring: 'PRESENTIEL',
+      user: {
+        pays: 'Sénégal',
+        langue: 'fr',
+        profile: { ville: 'Dakar', langues: ['fr'] },
+      },
+    });
+    mockPrisma.mentorProfile.findMany.mockResolvedValue([
+      {
+        ...mentorsFixture[1],
+        disponibilites: null,
+        publicsAccompagnes: ['Entrepreneurs', 'Porteurs de projet'],
+        user: {
+          nom: 'Diallo',
+          prenom: 'Awa',
+          pays: 'Sénégal',
+          profile: { photoUrl: null, ville: 'Dakar' },
+          availabilitySlots: [
+            {
+              dayOfWeek: 2,
+              startTime: '18:30',
+              endTime: '19:30',
+              specificDate: null,
+              isActive: true,
+            },
+          ],
+        },
+      },
+    ]);
+    mockPrisma.matchingWeightConfig.findFirst.mockResolvedValue(null);
+
+    const results = await service.computeMatchingForUser('mentee-1');
+
+    expect(results).toHaveLength(1);
+    expect(results[0].detailsScores.availabilityScore).toBe(100);
+    expect(results[0].detailsScores.formatScore).toBe(100);
+    expect(results[0].detailsScores.objectiveScore).toBe(100);
+    expect(results[0].justification).toContain('Dakar');
   });
 });
