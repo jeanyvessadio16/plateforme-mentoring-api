@@ -317,6 +317,7 @@ export class DashboardsService {
       sessions,
       activeSlots,
       openTasksCount,
+      openTasks,
       unreadMessagesCount,
       unreadNotificationsCount,
     ] = await Promise.all([
@@ -353,6 +354,23 @@ export class DashboardsService {
           program: { mentorId: userId, status: ProgramStatus.ACTIVE },
           status: { not: TaskStatus.COMPLETED },
         },
+      }),
+      this.prisma.mentorshipTask.findMany({
+        where: {
+          program: { mentorId: userId, status: ProgramStatus.ACTIVE },
+          status: { not: TaskStatus.COMPLETED },
+        },
+        include: {
+          program: {
+            select: {
+              id: true,
+              titre: true,
+              mentee: { select: { id: true, prenom: true, nom: true } },
+            },
+          },
+        },
+        orderBy: [{ echeance: 'asc' }, { createdAt: 'desc' }],
+        take: 6,
       }),
       this.prisma.message.count({
         where: {
@@ -410,6 +428,7 @@ export class DashboardsService {
       completedSessionsCount,
       activeSlots,
       openTasksCount,
+      openTasks,
       unreadMessagesCount,
       unreadNotificationsCount,
     };

@@ -17,7 +17,7 @@ describe('DashboardsService', () => {
     opportunity: { findMany: vi.fn(), count: vi.fn() },
     masterclass: { findMany: vi.fn(), count: vi.fn() },
     availabilitySlot: { findMany: vi.fn() },
-    mentorshipTask: { count: vi.fn() },
+    mentorshipTask: { count: vi.fn(), findMany: vi.fn() },
     message: { count: vi.fn() },
     notification: { count: vi.fn() },
   };
@@ -97,5 +97,57 @@ describe('DashboardsService', () => {
       upcomingMasterclasses: 3,
       totalMasterclasses: 6,
     });
+  });
+
+  it('returns openTasks and openTasksCount on mentor dashboard while masking pending mentee email', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue({
+      id: 'm1',
+      nom: 'Diop',
+      prenom: 'Moussa',
+      email: 'moussa@example.com',
+      role: UserRole.MENTOR,
+      statutCompte: AccountStatus.ACTIVE,
+      profile: { photoUrl: null },
+      mentorProfile: { id: 'mp1', statutValidation: AccountStatus.ACTIVE },
+    });
+    mockPrisma.mentorshipRequest.findMany.mockResolvedValue([
+      {
+        id: 'r1',
+        status: 'PENDING',
+        mentee: { id: 'b1', nom: 'Sow', prenom: 'Aminata', email: 'secret@example.com', pays: 'Sénégal' },
+      },
+      {
+        id: 'r2',
+        status: 'ACCEPTED',
+        mentee: { id: 'b2', nom: 'Ndiaye', prenom: 'Ibrahima', email: 'ibrahima@example.com', pays: 'Sénégal' },
+      },
+    ]);
+    mockPrisma.mentorshipProgram.findMany.mockResolvedValue([]);
+    mockPrisma.mentorshipSession.findMany.mockResolvedValue([]);
+    mockPrisma.availabilitySlot.findMany.mockResolvedValue([]);
+    mockPrisma.mentorshipTask.count.mockResolvedValue(2);
+    mockPrisma.mentorshipTask.findMany.mockResolvedValue([
+      {
+        id: 't1',
+        titre: 'Finaliser le business plan',
+        status: 'IN_PROGRESS',
+        echeance: new Date('2026-12-15T12:00:00.000Z'),
+        program: {
+          id: 'p1',
+          titre: 'Parcours Entrepreneuriat',
+          mentee: { id: 'b2', prenom: 'Ibrahima', nom: 'Ndiaye' },
+        },
+      },
+    ]);
+    mockPrisma.message.count.mockResolvedValue(3);
+    mockPrisma.notification.count.mockResolvedValue(1);
+
+    const res = await service.getMentorDashboard('m1');
+
+    expect(res.openTasksCount).toBe(2);
+    expect(res.openTasks).toHaveLength(1);
+    expect(res.openTasks[0].titre).toBe('Finaliser le business plan');
+    expect(res.requests[0].mentee?.email).toBeUndefined();
+    expect(res.requests[1].mentee?.email).toBe('ibrahima@example.com');
   });
 });
